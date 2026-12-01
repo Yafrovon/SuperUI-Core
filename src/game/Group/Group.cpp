@@ -1127,6 +1127,35 @@ void Group::CountSingleLooterRoll(Roll* roll)
     delete roll;
 }
 
+// SuperUI (judge ruling 14): a roll-won item is logged and marked as this kill's loot for the loot council (SuiAutopilot.cpp)
+void SuiCouncilFreshLoot(Player* winner, Item* item, char const* how);
+
+uint32 Group::OpenBossRolls(Map const* map) const
+{
+    uint32 n = 0;
+    if (!map)
+        return 0;
+    for (Roll const* r : RollId)
+        if (r && r->lootedTargetGUID.IsCreature())
+            if (Creature const* c = const_cast<Map*>(map)->GetCreature(r->lootedTargetGUID))
+                if (c->IsWorldBoss())
+                    ++n;
+    return n;
+}
+
+std::vector<ObjectGuid> Group::OpenBossRollTargets(Map const* map) const
+{
+    std::vector<ObjectGuid> out;
+    if (!map)
+        return out;
+    for (Roll const* r : RollId)
+        if (r && r->lootedTargetGUID.IsCreature() && std::find(out.begin(), out.end(), r->lootedTargetGUID) == out.end())
+            if (Creature const* c = const_cast<Map*>(map)->GetCreature(r->lootedTargetGUID))
+                if (c->IsWorldBoss())
+                    out.push_back(r->lootedTargetGUID);
+    return out;
+}
+
 void Group::CountTheRoll(Rolls::iterator& rollI)
 {
     Roll* roll = *rollI;
@@ -1175,7 +1204,10 @@ void Group::CountTheRoll(Rolls::iterator& rollI)
                     sLog.Player(player->GetSession(), LOG_LOOTS, LOG_LVL_MINIMAL, "%s wins need roll for %ux%u [loot from %s]",
                              player->GetShortDescription().c_str(), item->count, item->itemid, roll->lootedTargetGUID.GetString().c_str());
                     if (Item* newItem = player->StoreNewItem(dest, roll->itemid, true, item->randomPropertyId))
+                    {
                         player->OnReceivedItem(newItem);
+                        SuiCouncilFreshLoot(player, newItem, "need roll");
+                    }
                 }
                 else
                 {
@@ -1226,7 +1258,10 @@ void Group::CountTheRoll(Rolls::iterator& rollI)
                     sLog.Player(player->GetSession(), LOG_LOOTS, LOG_LVL_MINIMAL, "%s wins greed roll for %ux%u [loot from %s]",
                              player->GetShortDescription().c_str(), item->count, item->itemid, roll->lootedTargetGUID.GetString().c_str());
                     if (Item* newItem = player->StoreNewItem(dest, roll->itemid, true, item->randomPropertyId))
+                    {
                         player->OnReceivedItem(newItem);
+                        SuiCouncilFreshLoot(player, newItem, "greed roll");
+                    }
                 }
                 else
                 {

@@ -72,6 +72,13 @@ namespace SuiRaidPlaybook
 
     // bosses.<entry>.paladinAura: aura spell ids, highest rank first, every paladin of the raid holds for this boss.
     std::vector<uint32> PaladinAura(uint32 bossEntry);
+
+    // bosses.<entry>.wearSet: item entries a member puts on from its bags while the raid waits for this boss (a pre-raid
+    // resistance set); the pieces they replaced go back on once the boss is beaten.
+    std::vector<uint32> WearSet(uint32 bossEntry);
+
+    // bosses.<entry>.tankAuraGroup: the warrior tanks share the tank paladin's subgroup for this boss (a party aura).
+    bool TankAuraGroup(uint32 bossEntry);
 }
 
 #endif

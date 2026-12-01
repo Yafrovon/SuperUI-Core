@@ -37,6 +37,8 @@ namespace
         std::set<uint32> standInPulse;                     // boss entries whose learned pulse circle is not kept clear
         std::map<uint32, std::vector<uint32>> prePotions;  // boss entry -> potion item entries drunk before it
         std::map<uint32, std::vector<uint32>> paladinAura; // boss entry -> aura spell ids, highest rank first
+        std::map<uint32, std::vector<uint32>> wearSet;     // boss entry -> item entries put on from the bags before it
+        std::set<uint32> tankAuraGroup;                    // boss entries whose warrior tanks join the tank paladin
         std::map<uint32, SuiRaidPlaybook::Gossip> summonGossip;   // boss entry -> the gossip that summons it
     };
 
@@ -127,6 +129,12 @@ namespace
                         for (Json const& aura : boss.at("paladinAura"))
                             if (aura.is_number_unsigned())
                                 book.paladinAura[entry].push_back(aura.get<uint32>());
+                    if (boss.count("wearSet") && boss.at("wearSet").is_array())
+                        for (Json const& item : boss.at("wearSet"))
+                            if (item.is_number_unsigned())
+                                book.wearSet[entry].push_back(item.get<uint32>());
+                    if (boss.count("tankAuraGroup") && boss.at("tankAuraGroup").is_boolean() && boss.at("tankAuraGroup").get<bool>())
+                        book.tankAuraGroup.insert(entry);
                     if (boss.count("prePotions") && boss.at("prePotions").is_array())
                         for (Json const& item : boss.at("prePotions"))
                             if (item.is_number_unsigned())
@@ -356,6 +364,21 @@ std::vector<uint32> SuiRaidPlaybook::PrePotions(uint32 bossEntry)
     Refresh();
     auto it = gBook.prePotions.find(bossEntry);
     return it == gBook.prePotions.end() ? std::vector<uint32>() : it->second;
+}
+
+std::vector<uint32> SuiRaidPlaybook::WearSet(uint32 bossEntry)
+{
+    std::lock_guard<std::mutex> guard(gLock);
+    Refresh();
+    auto it = gBook.wearSet.find(bossEntry);
+    return it == gBook.wearSet.end() ? std::vector<uint32>() : it->second;
+}
+
+bool SuiRaidPlaybook::TankAuraGroup(uint32 bossEntry)
+{
+    std::lock_guard<std::mutex> guard(gLock);
+    Refresh();
+    return gBook.tankAuraGroup.count(bossEntry) != 0;
 }
 
 std::vector<uint32> SuiRaidPlaybook::PaladinAura(uint32 bossEntry)

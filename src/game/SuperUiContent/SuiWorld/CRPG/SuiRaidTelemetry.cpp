@@ -87,7 +87,7 @@ namespace
         std::map<ObjectGuid, Foe> foes;
         // manaStart: mana % at its first sample (-1 = no mana); oom: seconds sampled under 10 % mana
         // (2026-11-04: healers cast 65 % of a wipe and healed 977/s in all - out of mana, or not?).
-        struct Activity { uint8 role = 0; uint32 alive = 0, moving = 0, casting = 0, oom = 0; int32 manaStart = -1; std::map<std::string, uint32> repos; };
+        struct Activity { uint8 role = 0; uint32 alive = 0, moving = 0, casting = 0, oom = 0, inReach = 0; int32 manaStart = -1; std::map<std::string, uint32> repos; };
         std::map<std::string, Activity> activity;        // member label -> seconds sampled
         struct DeathRow { std::string who, killer, last; uint32 at = 0, healed8 = 0; uint8 role = 0; };
         std::vector<DeathRow> deathRows;
@@ -505,6 +505,15 @@ uint32 SuiRaidTelemetry::EntryBurstInterval(uint32 entry)
     return it == gBurstInterval.end() ? 0 : uint32(it->second);
 }
 
+// [TACTICS-SCOPE-EXEMPT: target correctness, every raid] judge ruling 151 (i): AiBotTargetEngaged asks whether a creature is in the fight.
+bool SuiRaidTelemetry::Engaged(Unit const* creature)
+{
+    if (!creature)
+        return false;
+    std::lock_guard<std::mutex> guard(gLock);
+    return gFight.hitTheRaid.count(creature->GetObjectGuid()) != 0 || gFight.hitByRaid.count(creature->GetObjectGuid()) != 0;
+}
+
 uint32 SuiRaidTelemetry::PulseAge(Unit const* creature)
 {
     if (!creature)
@@ -565,6 +574,56 @@ uint32 SuiRaidTelemetry::RecentDamageSchools(Unit const* victim)
 
 void SuiRaidTelemetry::OnDamage(Unit* attacker, Unit* victim, uint32 damage, SpellEntry const* spell)
 {
+    // [TACTICS-SCOPE-EXEMPT: diagnostic log only] 2026-11-28 judge rulings 111 / 117: what puts a Core Hound under its 10 % floor,
+    // or down, early - while a standing kin is still above 20 %. The last hits on it (attacker, spell or melee, amount, ms ago).
+    if (victim && attacker && damage && victim->IsCreature() && victim->GetEntry() == 11671 && victim->IsAlive() &&
+        !victim->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_DEAD) && victim->GetStandState() != UNIT_STAND_STATE_DEAD)
+    {
+        struct HoundHit { uint32 ms; std::string who; std::string what; uint32 amount; };
+        static std::mutex houndLock;
+        static std::map<ObjectGuid, std::deque<HoundHit>> houndHits;
+        static std::map<ObjectGuid, uint32> houndLogged;
+        uint32 const nowMs = WorldTimer::getMSTime();
+        uint32 const hp = victim->GetHealth(), maxHp = std::max<uint32>(1, victim->GetMaxHealth());
+        uint32 const after = damage >= hp ? 0 : hp - damage;
+        float const pctBefore = 100.0f * hp / maxHp, pctAfter = 100.0f * after / maxHp;
+        Unit const* owner = attacker->GetCharmerOrOwnerOrSelf();
+        std::lock_guard<std::mutex> guard(houndLock);
+        std::deque<HoundHit>& q = houndHits[victim->GetObjectGuid()];
+        q.push_back({ nowMs, owner && owner != attacker ? std::string(owner->GetName()) + "'s " + attacker->GetName() : std::string(attacker->GetName()),
+            spell ? spell->SpellName[0] + " (" + std::to_string(spell->Id) + ")" : std::string("melee"), damage });
+        while (q.size() > 6 || (!q.empty() && nowMs - q.front().ms > 15000))
+            q.pop_front();
+        bool const floorCross = pctBefore >= 10.0f && pctAfter < 10.0f;
+        bool const down = after == 0;
+        if ((floorCross || down) && nowMs - houndLogged[victim->GetObjectGuid()] > 1500)
+        {
+            std::list<Creature*> kin;
+            victim->GetCreatureListWithEntryInGrid(kin, 11671, 100.0f);
+            std::string kinText;
+            bool highKin = false;
+            for (Creature* k : kin)
+            {
+                if (k == victim || !k->IsAlive() || !k->IsInCombat())
+                    continue;
+                bool const kDown = k->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_DEAD) || k->GetStandState() == UNIT_STAND_STATE_DEAD;
+                if (!kDown && k->GetHealthPercent() > 20.0f)
+                    highKin = true;
+                kinText += " " + std::to_string(k->GetGUIDLow()) + ":" + (kDown ? std::string("DOWN") : std::to_string(int(k->GetHealthPercent())) + "%");
+            }
+            if (highKin)
+            {
+                houndLogged[victim->GetObjectGuid()] = nowMs;
+                std::string hits;
+                for (auto it = q.rbegin(); it != q.rend(); ++it)
+                    hits += " | " + it->who + " " + it->what + " " + std::to_string(it->amount) + " @-" + std::to_string(nowMs - it->ms) + "ms";
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RISER-DMG] Core Hound %u %s (%.1f%% -> %.1f%%), kin:%s; last hits (newest first)%s",
+                    victim->GetGUIDLow(), down ? "DOWN" : "under the floor", pctBefore, pctAfter, kinText.c_str(), hits.c_str());
+            }
+        }
+        if (!victim->IsInCombat() && houndHits.size() > 64)
+            houndHits.erase(victim->GetObjectGuid());
+    }
     // What school is hurting this member (a protection potion answers it).
     if (spell && damage && victim && victim->IsPlayer() && attacker && attacker->IsCreature())
     {
@@ -723,6 +782,35 @@ void SuiRaidTelemetry::OnDamage(Unit* attacker, Unit* victim, uint32 damage, Spe
                     ability.c_str(), attacker->GetDistance(victim), (WorldTimer::getMSTime() - gFight.startedAt) / 1000,
                     gFight.hitTheRaid.count(victim->GetObjectGuid()) ? "already fighting us" : "not yet on us",
                     vv ? vv->GetName() : "-");
+                // judge ruling 34 (6): a world boss opened by a non-tank is counted per pull
+                if (victim->IsCreature() && static_cast<Creature*>(victim)->IsWorldBoss())
+                {
+                    AiBotAI* oai = dynamic_cast<AiBotAI*>(dealer->AI());
+                    if (!oai || oai->GetCombatActiveRole() != ROLE_TANK)
+                        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[OPENER] non-tank: %s opened by %s with %s (%s)", victim->GetName(),
+                            MemberLabel(dealer).c_str(), ability.c_str(),
+                            gFight.hitTheRaid.count(victim->GetObjectGuid()) ? "it was already on us" : "it was not yet on us");
+                }
+                // [TACTICS-SCOPE-EXEMPT: diagnostic log only] judge ruling 24 (2026-11-27): Garr's pull - every healer's distance
+                // to the nearest Firesworn and Ancient Core Hound (R5W1 Garr att. 2: two healers dead at +0 s)
+                if ((victim->GetEntry() == 12057 || victim->GetEntry() == 12099) && dealer->GetGroup())
+                {
+                    std::string healers;
+                    for (GroupReference* itr = dealer->GetGroup()->GetFirstMember(); itr; itr = itr->next())
+                        if (Player* m = itr->getSource())
+                            if (AiBotAI* ai = dynamic_cast<AiBotAI*>(m->AI()))
+                                if (ai->GetCombatActiveRole() == ROLE_HEALER && m->IsInMap(victim))
+                                {
+                                    Creature* fs = m->FindNearestCreature(12099, 80.0f, true);
+                                    Creature* ach = m->FindNearestCreature(11673, 80.0f, true);
+                                    char buf[96];
+                                    snprintf(buf, sizeof(buf), " %s:%.0f/%.0f", m->GetName(), fs ? m->GetDistance(fs) : -1.0f,
+                                        ach ? m->GetDistance(ach) : -1.0f);
+                                    healers += buf;
+                                }
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[TELEMETRY] GARR PULL healers (yd to the nearest Firesworn / Ancient Core Hound):%s",
+                        healers.c_str());
+                }
             }
             return;
         }
@@ -896,6 +984,15 @@ void SuiRaidTelemetry::Sample(Player const* leader)
         return;
     bool const every5 = gFight.samples++ % 5 == 0;
     uint32 alive = 0;
+    // inReach: seconds a member stood in the melee reach of a world boss in combat (2026-11-26: Ragnaros took mages and
+    // healers after every threat reset - who stands where, measured)
+    std::list<Creature*> bosses;
+    {
+        MaNGOS::AnyUnitInObjectRangeCheck check(leader, 100.0f);
+        MaNGOS::CreatureListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> searcher(bosses, check);
+        Cell::VisitGridObjects(leader, searcher, 100.0f);
+        bosses.remove_if([](Creature* c) { return !c->IsAlive() || !c->IsInCombat() || !c->IsWorldBoss(); });
+    }
     for (GroupReference* itr = const_cast<Group*>(leader->GetGroup())->GetFirstMember(); itr; itr = itr->next())
     {
         Player const* m = itr->getSource();
@@ -907,6 +1004,12 @@ void SuiRaidTelemetry::Sample(Player const* leader)
         ++a.alive;
         a.moving += m->IsMoving();
         a.casting += m->IsNonMeleeSpellCasted(false, false, true);
+        for (Creature* b : bosses)
+            if (b->CanReachWithMeleeAutoAttack(m))
+            {
+                ++a.inReach;
+                break;
+            }
         if (m->GetPowerType() == POWER_MANA && m->GetMaxPower(POWER_MANA) > 0)
         {
             int32 const pct = int32(m->GetPowerPercent(POWER_MANA));
@@ -1113,7 +1216,7 @@ uint32 SuiRaidTelemetry::FlushFight(Player const* leader, uint32 fightNumber, ui
             auto taken = gFight.damageByVictim.find(pair.first);
             j << (first ? "" : ",") << "{\"who\":" << Json(pair.first) << ",\"role\":" << Json(RoleName(a.role))
               << ",\"alive\":" << a.alive << ",\"moving\":" << a.moving << ",\"casting\":" << a.casting
-              << ",\"manaStart\":" << a.manaStart << ",\"oom\":" << a.oom
+              << ",\"manaStart\":" << a.manaStart << ",\"oom\":" << a.oom << ",\"inReach\":" << a.inReach
               << ",\"dealt\":" << (dealt != gFight.dealtByMember.end() ? dealt->second : 0)
               << ",\"healed\":" << (healed != gFight.healingByHealer.end() ? healed->second : 0)
               << ",\"overheal\":" << (over != gFight.overhealByHealer.end() ? over->second : 0)

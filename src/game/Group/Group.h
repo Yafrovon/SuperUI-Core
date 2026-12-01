@@ -228,6 +228,10 @@ class Group
         uint32 GetId() const { return m_Id; }
         bool IsFull() const { return (m_groupType==GROUPTYPE_NORMAL) ? (m_memberSlots.size()>=MAX_GROUP_SIZE) : (m_memberSlots.size()>=MAX_RAID_SIZE); }
         bool isRaidGroup() const { return m_groupType==GROUPTYPE_RAID; }
+        bool HasOpenRolls() const { return !RollId.empty(); }   // SuperUI loot council (judge ruling 14): loot settled?
+        // SuperUI loot council: open rolls on a world boss corpse in this map (a trash corpse left in an idle grid never ends its roll)
+        uint32 OpenBossRolls(Map const* map) const;
+        std::vector<ObjectGuid> OpenBossRollTargets(Map const* map) const;   // their corpses
         bool isBGGroup()   const { return m_bgGroup != nullptr; }
         bool IsCreated()   const { return GetMembersCount() > 0; }
         ObjectGuid GetLeaderGuid() const { return m_leaderGuid; }

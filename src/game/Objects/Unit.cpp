@@ -7457,6 +7457,19 @@ void Unit::SetSpeedRateReal(UnitMoveType mtype, float rate)
     CallForAllControlledUnits(SetSpeedRateHelper(mtype, true), CONTROLLED_PET | CONTROLLED_GUARDIANS | CONTROLLED_CHARM | CONTROLLED_MINIPET);
 }
 
+// [SUI] Line of sight to a unit is measured to the middle of its body, capped 5 yd up, never lower than the
+// stock 1 yd above its feet (2026-11-25 damage bench): a big creature whose position sits under the visible ground
+// or in lava - Ragnaros at z -232 in his lava, a Massive Infernal on bumpy cave floor 2 yd below the collision
+// surface - failed SPELL_FAILED_LINE_OF_SIGHT for nearly everyone, melee included (Heroic Strike from 1.5 yd), while
+// its body stood in plain view. Player-sized bodies (collision height about 2) keep the stock point.
+void Unit::GetLosCheckPosition(float& x, float& y, float& z) const
+{
+    GetPosition(x, y, z);
+    // size = the larger of model height and combat reach: Ragnaros' model reports a small height (he stands in lava to the
+    // waist) but a 20 yd reach - by height alone the aim stayed at his feet and 6 of 10 mages still failed 98-419 Frostbolts (R4W29 01:42).
+    z += std::max(1.0f, std::min(std::max(GetCollisionHeight(), GetCombatReach()) * 0.5f, 5.0f));
+}
+
 void Unit::SetRooted(bool apply)
 {
     // do nothing if the unit is already in the required state

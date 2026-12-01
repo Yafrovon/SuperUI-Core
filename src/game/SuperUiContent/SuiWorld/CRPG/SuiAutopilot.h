@@ -63,6 +63,11 @@ namespace SuiAutopilot
     // cleared. If it respawns, save time and gm execute them").
     void NoteKill(Unit* killer, Unit* victim);
     std::string Status();
+    // .autopilot route <leader> on|off|record|norecord|reload|skip|goto N|status, .autopilot pull <leader> <spawn>[+<spawn>...] [x y z]
+    std::string RouteCommand(Player* leader, std::string const& action, std::string const& args);
+    // .autopilot recover <leader>: after a wipe, the raid is revived at the leader's last clear spot (setup, like the
+    // entrance revive of recover.sh but without the server restart and the walk back)
+    std::string Recover(Player* leader);
     // Startup renumbering of instance ids (MapPersistentStateManager::PackInstances): cleared
     // spawns follow their instance; those of instances that no longer exist are dropped.
     void RemapInstances(std::map<uint32, uint32> const& oldToNew);

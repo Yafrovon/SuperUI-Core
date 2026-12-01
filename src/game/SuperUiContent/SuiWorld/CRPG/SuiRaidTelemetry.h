@@ -24,6 +24,8 @@ namespace SuiRaidTelemetry
     void OnDamage(Unit* attacker, Unit* victim, uint32 damage, SpellEntry const* spell);
     // School mask of the spell damage that hit this unit in the last 6 s (0 = none).
     uint32 RecentDamageSchools(Unit const* victim);
+    // [TACTICS-SCOPE-EXEMPT: target correctness, every raid] judge ruling 151 (i): this creature has struck, or been struck by, the tracked raid this fight.
+    bool Engaged(Unit const* creature);
     // A creature pulsing area damage around itself right now (its self-centred area spell hit the
     // raid twice within 2.5 s, the last time under 1.5 s ago): the area's radius, else 0.
     float PulseRadius(Unit const* creature);

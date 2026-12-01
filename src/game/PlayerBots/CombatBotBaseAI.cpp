@@ -10,6 +10,9 @@
 #include "SpellAuras.h"
 
 bool AiBotHealerThreatHold(Player* healer);   // SuperUiContent/SuiBots/AiBotAIMain.cpp
+void AiBotTankHealLean(Player* healer, float& emergencyPct, uint32& shareOfFive);   // same file
+bool AiBotDoomTopUpOn(Player* healer);                       // SuperUiContent/SuiBots/AiBotAISpecCombat.cpp
+int32 AiBotDoomTopUpMs(Player* healer, Player const* member); // same file
 #include "Chat.h"
 #include "CharacterDatabaseCache.h"
 #include <random>
@@ -2098,6 +2101,38 @@ Unit* CombatBotBaseAI::SelectHealTarget(float selfHealPercent, float groupHealPe
 
     if (Group* pGroup = me->GetGroup())
     {
+        // [TACTICS] 2026-11-28 judge ruling 64 (3), B-Lucifron: a member carrying Impending Doom (2000 shadow at its tick) under
+        // 2000 hp + 600, with no dispel claimed on it, is healed ahead of the tick - the soonest tick first, unless heals already
+        // on their way cover it (AiBotDoomTopUpOn / AiBotDoomTopUpMs, gated by SuiTactic::LucifronDispel).
+        if (AiBotDoomTopUpOn(me))
+        {
+            Player* doomed = nullptr;
+            int32 soonest = 0x7fffffff;
+            for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
+            {
+                Player* pMember = itr->getSource();
+                if (!pMember || !pMember->IsAlive() || !pMember->IsInMap(me) || !me->IsWithinDistInMap(pMember, 40.0f))
+                    continue;
+                int32 const tick = AiBotDoomTopUpMs(me, pMember);
+                if (tick < 0 || tick >= soonest || !IsValidHealTarget(pMember, 100.0f) ||
+                    IncomingGroupHeals(pMember) >= int32(2600) - int32(pMember->GetHealth()))
+                    continue;
+                doomed = pMember;
+                soonest = tick;
+            }
+            if (doomed)
+            {
+                static std::map<uint32, uint32> doomLog;
+                uint32 const nowMs = WorldTimer::getMSTime();
+                if (nowMs - doomLog[me->GetGUIDLow()] > 2000)
+                {
+                    doomLog[me->GetGUIDLow()] = nowMs;
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-HEAL] %s: tops up %s (%u hp) before Impending Doom ticks in %d ms",
+                        me->GetName(), doomed->GetName(), doomed->GetHealth(), soonest);
+                }
+                return doomed;
+            }
+        }
         // Players always take priority over pets.  Seeded self remains the
         // choice unless an eligible party member is at lower health.
         // [TACTICS] (2026-09-23/24) Tank healers and raid healers. Round 1 made every healer
@@ -2128,7 +2163,12 @@ Unit* CombatBotBaseAI::SelectHealTarget(float selfHealPercent, float groupHealPe
             if (!held)
                 ++raidHurt;
         }
-        bool const tankHealer = me->GetGUIDLow() % 5 < 2 || raidHurt < 3;
+        // [TACTICS] (a boss that kills its tank in two seconds: more tank healers, an earlier emergency - AiBotTankHealLean,
+        // gated by SuiTactic::RagnarosTankHealers)
+        float tankEmergencyPct = 40.0f;
+        uint32 tankShareOfFive = 2;
+        AiBotTankHealLean(me, tankEmergencyPct, tankShareOfFive);
+        bool const tankHealer = me->GetGUIDLow() % 5 < tankShareOfFive || raidHurt < 3;
         for (GroupReference* itr = pGroup->GetFirstMember(); itr != nullptr; itr = itr->next())
         {
             Player* pMember = itr->getSource();
@@ -2146,7 +2186,7 @@ Unit* CombatBotBaseAI::SelectHealTarget(float selfHealPercent, float groupHealPe
             // A tank under 40 % is everyone's emergency: a heal "on its way" can still be cut off
             // (2026-09-24: the leader died over 8 s with every healer casting on someone else and
             // no heal landing on him).
-            bool const emergency = tanking && hp < 40.0f;
+            bool const emergency = tanking && hp < tankEmergencyPct;
             // A tank healer stays on the tank while the raid bleeds from area damage: a 30-point
             // lean lost the tank to rogues and casters at 25 % every time (2026-09-25, Shazzrah:
             // "healed 0 in last 8 s" with nine healers casting in range).
@@ -3248,9 +3288,14 @@ bool CombatBotBaseAI::CanTryToCastSpellInternal(Unit const* pTarget, SpellEntry 
     return true;
 }
 
+// SuperUI judge ruling 151 (i): in a raid no SuperUI bot opens on an idle creature, by a spell or an area spell (AiBotAICombat.cpp)
+bool SuiBotCastOk(Unit* caster, Unit* target, SpellEntry const* spell);
+
 SpellCastResult CombatBotBaseAI::DoCastSpell(Unit* pTarget, SpellEntry const* pSpellEntry)
 {
     if (m_preventCasting)
+        return SPELL_FAILED_DONT_REPORT;
+    if (!SuiBotCastOk(me, pTarget, pSpellEntry))
         return SPELL_FAILED_DONT_REPORT;
 
     if (me != pTarget)

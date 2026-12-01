@@ -279,7 +279,33 @@ void AiBotAI::DoAutoLoot(ObjectGuid creatureGuid)
     }
 
     // --- Take items ---
-    me->AutoStoreLoot(creature->loot);
+    // [TACTICS-SCOPE-EXEMPT: item duplication fix, no tactic] 2026-11-27 R5W1 Garr: Player::AutoStoreLoot ignores is_blocked (an
+    // item under a group roll) and never marks an item looted - the looting bot stored a copy of every item and the roll winner
+    // got the real one (every council DUPLICATE, rerun 4's 90 rings). Only what a player could take is taken, and marked looted.
+    {
+        Loot& loot = creature->loot;
+        for (uint32 i = 0; i < loot.items.size(); ++i)
+        {
+            LootItem& li = loot.items[i];
+            if (!li.itemid || li.is_looted || li.is_blocked)
+                continue;
+            if (!li.AllowedForPlayer(me, creature))
+                continue;
+            if (!li.lootOwner.IsEmpty() && li.lootOwner != me->GetObjectGuid())
+                continue;   // a roll winner's item that did not fit their bags is theirs
+            ItemPosCountVec dest;
+            if (me->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, li.itemid, li.count) != EQUIP_ERR_OK)
+                continue;
+            if (Item* pItem = me->StoreNewItem(dest, li.itemid, true, li.randomPropertyId))
+            {
+                me->SendNewItem(pItem, li.count, false, false, true);
+                li.is_looted = true;
+                loot.NotifyItemRemoved(i);
+                if (loot.unlootedCount)
+                    --loot.unlootedCount;
+            }
+        }
+    }
 
     // --- Cap quest-gather items at the requirement (the boar-ribs over-loot fix) ---
     // A normal white/food item a quest wants N of keeps dropping as ordinary loot; without a
@@ -335,6 +361,19 @@ void AiBotAI::DoAutoLoot(ObjectGuid creatureGuid)
         "[AIBOT-LOOT] %s: === DONE === %u items stored, %u copper | bridge: %s",
         me->GetName(), itemsLooted, gold, lootData.c_str());
 
+    // [TACTICS-SCOPE-EXEMPT: loot bug fix, no tactic] 2026-11-27 R5W1 Onyxia/Lucifron: the group rolls started above link to
+    // creature->loot; clearing it here unlinked every roll, so no vote and no loot timer ever ended them (0 roll wins, the
+    // drops lost). While an item is still under a roll (blocked, not looted) the corpse keeps its loot; the roll's end or the
+    // corpse's loot timer finishes it.
+    bool rolling = false;
+    for (LootItem const& li : creature->loot.items)
+        if (li.is_blocked && !li.is_looted)
+            rolling = true;
+    if (rolling)
+    {
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-LOOT] %s: items under a group roll - the corpse keeps its loot", me->GetName());
+        return;
+    }
     // --- Cleanup: mark fully looted, accelerate corpse decay ---
     creature->loot.clear();
     creature->RemoveFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE);

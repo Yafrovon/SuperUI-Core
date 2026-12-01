@@ -55,13 +55,19 @@
       "name": "Baron Geddon",
       "lure": {
         "at": [
-          680.0,
-          -806.0,
+          684.0,
+          -787.0,
+          -209.2
+        ],
+        "why": "Geddon always runs (flags_extra 0x40): his 470 yd loop takes ~30 s and passes 4-30 yd from ten 3-4 elite packs; his clearest walk point is 32 yd from one. Timed pulls of the packs on his walk all failed (he is back in 10-20 s); this spot, where pack A stood (cleared), is 15-18 yd off his walk and 38 yd from the nearest live pack (Firewalker pack inside his north loop). 2026-11-04. The camp is searched around the lure (same level, in sight, a walk the boss can make). | 2026-11-28 judge ruling 55: moved to (702,-832) - 28 yd from his walk (outside his ~27 yd aggro), 31 yd from P56781; the strike is timed on his projected landing (26 yd from every pack); drag path 133 yd, 53 yd from P91261 centre. | ruling 56: moved to (697,-816) - every walk point within 33 yd of it is >= 25.6 yd from every live loop creature (worst 26.9), 30 yd off his walk, 48 yd from the nearest pack; the strike is the timed shot. | ruling 58: Geddon alone after s54e (P91261) and s54b (P91277) - (684,-787): 26 yd off his walk (natural aggro), every walk point within 33 yd >= 46 yd from any live creature, nearest pack 79 yd, sight to his walk, drag 87 yd level to (720,-712). Refused while P91261 lives.",
+        "clearance": 30.0,
+        "whyClearance": "2026-11-07: with 45 yd the Firewalker pack 39 yd from the lure always went first, timed; Geddon ran into four such pulls in an hour (39 dead each). 39 yd is far outside the 10 yd call for help and the packs' aggro reach. | ruling 55: 30 yd (the pack assist reach is 15.6 yd centre to centre; P56781 stands 31 yd from the new pickup).",
+        "camp": [
+          720.0,
+          -712.0,
           -209.0
         ],
-        "why": "Geddon always runs (flags_extra 0x40): his 470 yd loop takes ~30 s and passes 4-30 yd from ten 3-4 elite packs; his clearest walk point is 32 yd from one. Timed pulls of the packs on his walk all failed (he is back in 10-20 s); this spot, where pack A stood (cleared), is 15-18 yd off his walk and 38 yd from the nearest live pack (Firewalker pack inside his north loop). 2026-11-04. The camp is searched around the lure (same level, in sight, a walk the boss can make).",
-        "clearance": 35.0,
-        "whyClearance": "2026-11-07: with 45 yd the Firewalker pack 39 yd from the lure always went first, timed; Geddon ran into four such pulls in an hour (39 dead each). 39 yd is far outside the 10 yd call for help and the packs' aggro reach."
+        "whyRuling32": "2026-11-27 judge ruling 32: the old lure (680,-806) is 43 yd from P91261; the pickup moves 10 yd east (54 yd from it, ~27 yd off his walk) and his tank drags him 109 yd north to this camp (> 100 yd from the pack, no live spawn within 50 yd); healers walk out to the tank on the pull (geddon-drag)."
       }
     },
     "12018": {
@@ -97,27 +103,47 @@
         ],
         "selects": 3,
         "standAt": [
-          815.0,
-          -838.0,
+          809.0,
+          -842.0,
           -229.0
         ],
-        "standAtWhy": "West platform, where attempt 1 (2026-11-10) fought from: tanks at ~(824,-835), healers and ranged 15-30 yd west; Ragnaros 100 -> 34 %. Gathered by Majordomo on the east side instead (attempt 4): 79 %."
+        "standAtWhy": "West platform, where attempt 1 (2026-11-10) fought from: tanks at ~(824,-835), healers and ranged 15-30 yd west; Ragnaros 100 -> 34 %. Gathered by Majordomo on the east side instead (attempt 4): 79 %. 2026-11-26: moved from (815,-838) - 24 yd from his centre, inside his 22.8 yd melee reach + 3 - to (809,-842), 31 yd: R4W29 att. 7 a healer at the old spot pulled him (the ranged and healers keep out of his reach, ragnaros-ranged-out-of-reach)."
       },
       "why": "Summoned by the yielded Majordomo's gossip in his chamber (instance_molten_core summons the friendly one there after a restart with TYPE_MAJORDOMO DONE): menus 4093 -> 4109 -> 4108, option 0 each, then gossip_scripts 4108 starts the event; Ragnaros rises ~28 s later, kills Majordomo at ~+76 s and is attackable ~10 s after (SetInCombatWithZone). Rooted; Magma Blast when nobody is in melee range; Wrath of Ragnaros knocks melee back; submerges at 3 min with eight Sons of Flame for 90 s. After a wipe he resets in place (no new gossip). 2026-11-10.",
+      "killOrder": [
+        12143
+      ],
+      "killOrderWhy": "Sons of Flame (8, at the 3 min submerge) die one at a time, the lowest first. 2026-11-26 R4W29 att. 9-11 (build 6bca22c9): 28-30 alive at the submerge, Ragnaros at 6-17 %; the damage dealers took whichever Son hit someone near them (96 of 110 picks 'member attacker' once the leader-tank was dead), two of eight Sons died in 30 s and the Sons killed 22-30.",
       "spread": 15,
-      "spreadWhy": "Might of Ragnaros (every 9-14 s) summons a Flame of Ragnaros on a random mana user that casts Intense Heat: 2000 fire + knockback to everyone within 20 yd (spell 21155, radius index 9). 2026-11-10 attempt 1: Ragnaros 100 -> 36 % in 120 s, then one burst killed ten stacked ranged (1.7-2.3k health) in the same second. Attempts 5-6 with 20: no or few Intense Heat deaths in 5, but the ranged spent 15-25 % of the fight on spread/clear steps (cast 40-54 %); 6 (standing in Wrath, nearer him) lost 16 to Intense Heat anyway. 10 = an Intense Heat hits a few, not ten. Attempts 7-9 with 10: Intense Heat still killed 10-16 a fight (several casters per burst); 15 tried next.",
+      "spreadWhy": "Might of Ragnaros (every 9-14 s) summons a Flame of Ragnaros on a random mana user that casts Intense Heat: 2000 fire + knockback to everyone within 20 yd (spell 21155, radius index 9). 2026-11-10 attempt 1: Ragnaros 100 -> 36 % in 120 s, then one burst killed ten stacked ranged (1.7-2.3k health) in the same second. Attempts 5-6 with 20: no or few Intense Heat deaths in 5, but the ranged spent 15-25 % of the fight on spread/clear steps (cast 40-54 %); 6 (standing in Wrath, nearer him) lost 16 to Intense Heat anyway. 10 = an Intense Heat hits a few, not ten. Attempts 7-9 with 10: Intense Heat still killed 10-16 a fight (several casters per burst); 15 tried next. 2026-11-26: 20 again (R4W29 att. 21 ->) - the ranged and healers now have a wide band (ragnaros-ranged-band, 6bca22c9/a01b2c2c: ranged to 28 yd of combat distance, healers 36 yd from the tank) where att. 5-6 had a narrow one; att. 9-20 at 15: Intense Heat 150-200k a pull, 2-16 killing blows. Result att. 21-23 at 20: 10 / 36 / 18 % (at 15: 5-17 %), Intense Heat 142-178k - no gain; back to 15.",
       "standInPulse": true,
       "standInPulseWhy": "Wrath of Ragnaros (20566): ~1000 + knockback within 25 yd every ~26 s, learned as a 25 yd pulse. Kept clear of it (attempt 5, 2026-11-10) the ranged spent their time on 'clear' steps between 26 yd and their reach: cast 54 %, raid 3.1k/s, Ragnaros 63 % left; before it was learned (attempt 1) they stood and cast 70 %, 4.6k/s, 34 % left, and Wrath killed nobody.",
       "prePotions": [
-        13457
+        13457,
+        21151
       ],
-      "prePotionsWhy": "Greater Fire Protection Potion (quartermaster supply, 10 each): absorbs ~1950-3250 fire for 1 h - about one Intense Heat or two Lava Bursts per caster. Drunk only mid-fight before (below 85 %, never by healers); attempts 1-10 lost 13-26 casters a fight to fire.",
+      "prePotionsWhy": "Greater Fire Protection Potion (quartermaster supply, 10 each): absorbs ~1950-3250 fire for 1 h - about one Intense Heat or two Lava Bursts per caster. Drunk only mid-fight before (below 85 %, never by healers); attempts 1-10 lost 13-26 casters a fight to fire. Judge ruling 9 H1 (2026-11-27): Rumsey Rum Black Label (+15 stamina) for the tanks, who carry it.",
       "paladinAura": [
         19900,
         19899,
         19891
       ],
-      "paladinAuraWhy": "Fire Resistance Aura (60/45/30 fire resistance to the paladin's party): Ragnaros' damage is all fire. The bots pick a random aura of seven otherwise."
+      "paladinAuraWhy": "Fire Resistance Aura (60/45/30 fire resistance to the paladin's party): Ragnaros' damage is all fire. The bots pick a random aura of seven otherwise.",
+      "wearSet": [
+        12905,
+        16309,
+        17001,
+        14132,
+        15054,
+        15052,
+        12614,
+        19148,
+        17014,
+        16989
+      ],
+      "wearSetWhy": "Judge rulings 3/5 (2026-11-26): the pre-raid fire resistance kit (Wildfire Cape, Drakefire Amulet, Elemental Circle, class FR legs) and the Thorium Brotherhood tank pieces (Dark Iron Helm, Dark Iron Bracers, Fiery Chain Girdle) are carried in bags and put on while the raid waits for Ragnaros; the replaced pieces go back on after him. With them the drill went 3 of 4 (was 0-1 of 4).",
+      "tankAuraGroup": true,
+      "tankAuraGroupWhy": "Judge ruling 4 L0 (2026-11-26): Fire Resistance Aura reaches 30 yd; the group-1 warriors read 62-69 FR with no aura because their paladin healed from 36 yd. The warrior tanks share the tank paladin Bubbleguy group (122 with the aura). (Judge ruling 9 H1 2026-11-27 moved a warlock imp in instead: Blood Pact never showed on the tanks and Ironwarden lost the aura - 0 of 4, restored.)"
     },
     "12118": {
       "name": "Lucifron",

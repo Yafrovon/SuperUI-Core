@@ -17,6 +17,7 @@
 #include "GridNotifiersImpl.h"
 #include "CellImpl.h"
 #include "AiBotAIMain.h"
+#include "SuiTacticScope.h"
 #include <map>
 #include <mutex>
 #include "Config/Config.h"
@@ -40,6 +41,50 @@
 
 #include <cstdio>
 #include <list>
+#include "SuiAutopilot.h"
+bool SuiBotCastOk(Unit* caster, Unit* target, SpellEntry const* spell);   // AiBotAICombat.cpp (judge ruling 151 (i))
+
+// [TACTICS-SCOPE-EXEMPT: helper, no behaviour] judge ruling 153 (A): a Lava Spawn age, from the first time any bot weighed it - it Splits at 10 s
+// (EventAI 1226502) and despawns, so damage on a spawn past 10 s is lost. Used where SuiTactic::SpawnYoungestFirst gates it.
+// [TACTICS-SCOPE-EXEMPT: helper, no behaviour] judge ruling 159 (3): the measured damage per dealer on Lava Spawns - each spawn's
+// health drop over >= 1 s divided by the dealers on it then, smoothed raid-wide (starts at 400, clamped 100-2000).
+float SuiSpawnDealerDps(Unit const* spawn, uint32 dealers)
+{
+    struct Sample { uint32 hp, ms; };
+    static std::mutex lock;
+    static std::unordered_map<uint64, Sample> last;
+    static float ema = 400.0f;
+    uint32 const now = WorldTimer::getMSTime();
+    std::lock_guard<std::mutex> guard(lock);
+    if (last.size() > 2000)
+        last.clear();
+    Sample& s = last[spawn->GetObjectGuid().GetRawValue()];
+    if (s.ms == 0)
+        s = { spawn->GetHealth(), now };
+    else if (now - s.ms >= 1000)
+    {
+        if (dealers > 0 && s.hp > spawn->GetHealth())
+        {
+            float const sample = float(s.hp - spawn->GetHealth()) * 1000.0f / float(now - s.ms) / float(dealers);
+            ema = 0.8f * ema + 0.2f * std::max(100.0f, std::min(2000.0f, sample));
+        }
+        s = { spawn->GetHealth(), now };
+    }
+    return ema;
+}
+
+uint32 SuiLavaSpawnAgeMs(Unit const* u)
+{
+    static std::mutex lock;
+    static std::unordered_map<uint64, uint32> seen;
+    uint32 const now = WorldTimer::getMSTime();
+    std::lock_guard<std::mutex> guard(lock);
+    if (seen.size() > 2000)
+        for (auto it = seen.begin(); it != seen.end();)
+            it = now - it->second > 120000 ? seen.erase(it) : std::next(it);
+    auto res = seen.emplace(u->GetObjectGuid().GetRawValue(), now);
+    return now - res.first->second;
+}
 
 // The unit a cast in progress is aimed at, looked up by its guid on `me`'s map; null once it has left the map. Never
 // the cast's raw target pointer: a TEMPSUMMON_DEAD_DESPAWN add is deleted the moment it dies, and a member still
@@ -355,6 +400,12 @@ void AiBotAI::ObserveRebound(Unit const* mob)
         it->second = hp;
     else if (it->second <= 55.0f && hp >= 90.0f && !gRebounders.count(mob->GetEntry()))
     {
+        // (2026-11-25: nothing new is learned in MC/Onyxia - see SuiTactic::RebounderAllowlist in the kill order)
+        if (SuiTactic::On(mob, SuiTactic::RebounderAllowlist, mob))
+        {
+            gLowestSeen.erase(mob->GetObjectGuid());
+            return;
+        }
         // Healed back by another creature in the fight is not its own rebound: that healer dies first
         // (2026-11-06: Sulfuron went 30 -> 91 % under his priests' Dark Mending and was learned; with
         // the priests learned the same way in week 1, the kill order skipped all five - wipe).
@@ -1150,6 +1201,8 @@ namespace
     }
 }
 
+bool AiBotOnyGuardMageAtSpot(Player* me);   // AiBotAICombat.cpp (judge ruling 96 (a))
+
 bool AiBotAI::CanUseSpecAoE(Unit* center, float radius, uint32 minimumTargets) const
 {
     if (!center)
@@ -1179,9 +1232,22 @@ bool AiBotAI::CanUseSpecAoE(Unit* center, float radius, uint32 minimumTargets) c
         // [TACTICS] 2026-11-19 R4W0 Onyxia drill 3 pulls 4-6: mages' Arcane Explosion and Frost Nova were the first hit on
         // 42-47 whelps a pull that no tank held (on a random member, or still choosing one); they turned on the mages and
         // the healers beside them. A whelp no tank holds blocks a non-tank's splash (SuiTactic::NoSplashOnLooseWhelps).
+        // [TACTICS] 2026-11-28 judge ruling 96 (a): a guard mage at its group's spot is exempt from this veto
+        // (AiBotOnyGuardMageAtSpot, gated there by SuiTactic::WhelpGroupGuards).
         if (!tank && enemy->GetEntry() == 11262 && SuiTactic::On(me, SuiTactic::NoSplashOnLooseWhelps, enemy) &&
-            (!enemy->GetVictim() || !IsSpecAoETankHolder(enemy->GetVictim())))
+            (!enemy->GetVictim() || !IsSpecAoETankHolder(enemy->GetVictim())) && !AiBotOnyGuardMageAtSpot(me))
+        {
+            // [TACTICS-SCOPE-EXEMPT: diagnostic log only] judge ruling 39 (E): each veto on the whelps, 5 s per bot
+            static std::unordered_map<uint64, uint32> vetoLog;
+            uint32& nxt = vetoLog[me->GetObjectGuid().GetRawValue()];
+            if (WorldTimer::getMSTime() >= nxt)
+            {
+                nxt = WorldTimer::getMSTime() + 5000;
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-AOE] %s: splash vetoed - a loose whelp (%s), %u enemies in %.0f yd",
+                    me->GetName(), enemy->GetVictim() ? enemy->GetVictim()->GetName() : "no victim", uint32(enemies.size()), radius);
+            }
             return false;   // cb:fold hot per-update detail
+        }
         // In combat but not swinging at anyone yet (a fresh summon or split choosing its
         // victim): it neither blocks the splash nor counts toward it.
         if (!enemy->GetVictim())
@@ -1279,6 +1345,40 @@ bool AiBotAI::TrySpecInterruptNearby(std::initializer_list<uint32> spellIds, flo
     return false;
 }
 
+// One taunter per target per 3 s (SuiTactic::OneTaunterPerTarget; the callers gate it). Shared with StageForLanding.
+static std::mutex gTauntClaimLock;
+static std::map<uint64, std::pair<uint64, uint32>> gTauntClaims;   // target -> (taunter, claimed until)
+bool AiBotTauntClaimedByOther(Player* me, Unit* target)
+{
+    std::lock_guard<std::mutex> guard(gTauntClaimLock);
+    auto it = gTauntClaims.find(target->GetObjectGuid().GetRawValue());
+    return it != gTauntClaims.end() && it->second.first != me->GetObjectGuid().GetRawValue() &&
+        WorldTimer::getMSTime() < it->second.second;
+}
+void AiBotTauntClaim(Player* me, Unit* target)
+{
+    uint32 const now = WorldTimer::getMSTime();
+    std::lock_guard<std::mutex> guard(gTauntClaimLock);
+    if (gTauntClaims.size() > 256)
+        for (auto it = gTauntClaims.begin(); it != gTauntClaims.end();)
+            it = now >= it->second.second ? gTauntClaims.erase(it) : std::next(it);
+    gTauntClaims[target->GetObjectGuid().GetRawValue()] = { me->GetObjectGuid().GetRawValue(), now + 3000 };
+}
+bool AiBotOnyPairSavesTaunt(Player* me, Unit* whelp);   // AiBotAICombat.cpp (SuiTactic::SaveTauntForLanding)
+bool AiBotOnyxiaLifted(Creature* ony);                  // AiBotAICombat.cpp (judge ruling 98)
+
+// [TACTICS] 2026-11-28 judge ruling 96 (b): Challenging Shout (10 min cooldown) is kept for the P2 whelp waves - not on the
+// tunnel Onyxian Warders (12129), not in her lair before her liftoff. Gated by SuiTactic::ChallengingShoutForP2.
+bool AiBotChallengingShoutHeld(Player* me, Unit* target)
+{
+    if (me->GetMapId() != SuiTactic::kOnyxia)
+        return false;
+    if (target && target->IsCreature() && target->GetEntry() == 12129 && SuiTactic::On(me, SuiTactic::ChallengingShoutForP2, target))
+        return true;
+    Creature* ony = me->FindNearestCreature(10184, 150.0f, true);
+    return ony && ony->IsInCombat() && SuiTactic::On(me, SuiTactic::ChallengingShoutForP2, ony) && !AiBotOnyxiaLifted(ony);
+}
+
 bool AiBotAI::TrySpecTaunt(Unit* target)
 {
     if (!target || GetCombatActiveRole() != ROLE_TANK || target->GetVictim() == me)
@@ -1288,6 +1388,17 @@ bool AiBotAI::TrySpecTaunt(Unit* target)
     // Breath killed six beside him. The taunt is kept for the landing. Gated by SuiTactic::SaveTauntForLanding.
     if ((target->IsFlying() || target->IsLevitating() || target->IsHovering()) &&
         SuiTactic::On(me, SuiTactic::SaveTauntForLanding, target))
+        return false;
+    // [TACTICS] 2026-11-28 judge ruling 74: her landing pair spent Taunt on whelps and had it on cooldown at the touchdown. From
+    // 45 % until 10 s after she lands the two pair tanks keep Taunt for her: no Taunt on a whelp in that span. Gated by
+    // SuiTactic::SaveTauntForLanding (asked about her inside AiBotOnyPairSavesTaunt).
+    if (target->IsCreature() && target->GetEntry() == 11262 && me->GetMapId() == SuiTactic::kOnyxia &&
+        AiBotOnyPairSavesTaunt(me, target))
+        return false;
+    // [TACTICS] 2026-11-28 judge ruling 74: one taunter per target per 3 s (a claim keyed by the target, TankClaims-style).
+    // Gated by SuiTactic::OneTaunterPerTarget.
+    bool const tauntClaims = SuiTactic::On(me, SuiTactic::OneTaunterPerTarget, target);
+    if (tauntClaims && AiBotTauntClaimedByOther(me, target))
         return false;
     // [TACTICS] Never taunt a mob off another tank who is holding it (owner 2026-09-23).
     // A taunt is for a mob on a healer or a caster, or a tank that is going down.
@@ -1311,6 +1422,10 @@ bool AiBotAI::TrySpecTaunt(Unit* target)
         // paladin tank died at the pull holding the Firesworn. A self-centred area taunt is cast on myself, for a target in
         // its reach and at least two mobs within 10 yd that no tank holds (its 10 min cooldown is not spent on one mob).
         // Gated by SuiTactic::SelfAreaTaunt.
+        // [TACTICS] 2026-11-28 judge ruling 96 (b): Challenging Shout saved for P2 (AiBotChallengingShoutHeld). Gated by
+        // SuiTactic::ChallengingShoutForP2.
+        if (taunt->Id == 1161 && AiBotChallengingShoutHeld(me, target))
+            continue;
         SpellRangeEntry const* tr = sSpellRangeStore.LookupEntry(taunt->rangeIndex);
         if (tr && tr->maxRange <= 0.0f && SuiTactic::On(me, SuiTactic::SelfAreaTaunt, target))
         {
@@ -1334,8 +1449,16 @@ bool AiBotAI::TrySpecTaunt(Unit* target)
             }
             continue;
         }
+        // [TACTICS-SCOPE-EXEMPT: correctness for every taunter - a combat-range spell needs its target in front of the caster
+        // (result 124 SPELL_FAILED_UNIT_NOT_INFRONT seen at Onyxia's touchdown, judge ruling 74); face it first]
+        if (!me->HasInArc(target))
+            me->SetFacingToObject(target);
         if (TrySpecSpell(target, taunt))
+        {
+            if (tauntClaims)
+                AiBotTauntClaim(me, target);
             return true;   // cb:fold rotation rung, outcome probed at cast
+        }
     }
     // (diagnostic 2026-11-10: Majordomo verification V5 - Taunt "gate" 104 times, never cast, while woken Healers turned on
     // the casters; which check refuses it)
@@ -1344,15 +1467,28 @@ bool AiBotAI::TrySpecTaunt(Unit* target)
     {
         m_tauntWhyLogMs = nowMs + 5000;
         Unit* holder = target->GetVictim();
+        // [TACTICS-SCOPE-EXEMPT: diagnostic log only] judge ruling 161/165 reads: Taunt 355 refused at the gate 70-738 times a fight
+        // (Lava Annihilator, Onyxia's whelps) with ready/gcd/form/immune/reach all passing - the rest of CanTryToCastSpell and the
+        // raid spell gate are printed too: target aura already on, aura states, power, range, gate, SuiBotCastOk.
         for (SpellEntry const* t : m_spellListTaunt)
-        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
-            "[AIBOT-TAUNT] %s: %s on %s (on %s) not cast: ready %d gcd %d form %d immune %d reach %d dist %.1f",
-            me->GetName(), t->SpellName[0].c_str(), target->GetName(), holder ? holder->GetName() : "nobody",
-            me->IsSpellReady(t->Id), me->HasGCD(t), uint32(t->GetErrorAtShapeshiftedCast(me->GetShapeshiftForm())),
-            target->IsImmuneToSpell(t, false), me->CanReachWithMeleeSpellAttack(target), me->GetDistance(target));
+        {
+            SpellRangeEntry const* rg = sSpellRangeStore.LookupEntry(t->rangeIndex);
+            uint32 const cost = Spell::CalculatePowerCost(t, me);
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                "[AIBOT-TAUNT] %s: %s on %s (on %s) not cast: ready %d gcd %d form %d immune %d reach %d dist %.1f | gate %d castok %d hasAura %d tAuraState %u/%d cAuraState %u/%d power %u/%u range idx %u max %.0f combatDist %.1f",
+                me->GetName(), t->SpellName[0].c_str(), target->GetName(), holder ? holder->GetName() : "nobody",
+                me->IsSpellReady(t->Id), me->HasGCD(t), uint32(t->GetErrorAtShapeshiftedCast(me->GetShapeshiftForm())),
+                target->IsImmuneToSpell(t, false), me->CanReachWithMeleeSpellAttack(target), me->GetDistance(target),
+                CanTryToCastSpell(target, t), SuiBotCastOk(me, target, t), target->HasAura(t->Id),
+                t->TargetAuraState, t->TargetAuraState ? target->HasAuraState(AuraState(t->TargetAuraState)) : 1,
+                t->CasterAuraState, t->CasterAuraState ? me->HasAuraState(AuraState(t->CasterAuraState)) : 1,
+                me->GetPower(Powers(t->powerType)), cost, t->rangeIndex, rg ? rg->maxRange : -1.0f, me->GetCombatDistance(target));
+        }
     }
     return false;
 }
+
+bool AiBotPetTargetOk(Player* me, Unit* target);   // AiBotAICombat.cpp (judge ruling 130 (2))
 
 bool AiBotAI::CommandSpecPet(Unit* target, bool mendHunterPet)
 {
@@ -1368,6 +1504,13 @@ bool AiBotAI::CommandSpecPet(Unit* target, bool mendHunterPet)
 
     if (HoldPetAtCamp(pet))
         return false;   // the pull is still coming to the camp
+    // judge ruling 39: never a pet onto an idle world boss unless its owner is the leader (R5W2 Lucifron att. 2 opener)
+    if (target && target->IsCreature() && static_cast<Creature*>(target)->IsWorldBoss() && !target->IsInCombat() &&
+        !SuiAutopilot::IsLeader(me))
+        return false;
+    // (judge ruling 130 (2): in a raid a pet is never ordered onto an idle creature - AiBotPetTargetOk)
+    if (target && !AiBotPetTargetOk(me, target))
+        return false;
     if (target && (!pet->GetVictim() || pet->GetVictim() != target) && pet->GetCharmInfo())
     {   // cb:fold hot per-update detail
         CB_HITV(me->GetGUIDLow(), "cpp-spec: pet ordered onto target", target->GetEntry());
@@ -1386,8 +1529,25 @@ bool AiBotAI::TryCombatPotion()
     if (now < m_potionNextMs || !me->IsInCombat() || me->IsNonMeleeSpellCasted(false))
         return false;
     m_potionNextMs = now + 1000;
-    bool const needMana = me->GetPowerType() == POWER_MANA && me->GetMaxPower(POWER_MANA) > 0 &&
+    bool needMana = me->GetPowerType() == POWER_MANA && me->GetMaxPower(POWER_MANA) > 0 &&
         me->GetPowerPercent(POWER_MANA) < 25.0f;
+    // [TACTICS] 2026-11-26 judge ruling 1 step 3 (R4W29 Ragnaros): healers sat under 10 % mana for 30-60 % of their alive time
+    // and drank at 25 %, so the second potion was still on cooldown at the 180 s submerge. Against a gated boss a healer drinks
+    // (potion, then a rune on its own cooldown) once a whole Major Mana Potion's 2250 is missing - as raiders did.
+    // Gated by SuiTactic::RagnarosHealerMana.
+    if (!needMana && GetCombatActiveRole() == ROLE_HEALER && me->GetPowerType() == POWER_MANA &&
+        me->GetMaxPower(POWER_MANA) - me->GetPower(POWER_MANA) >= 2250)
+    {
+        std::list<Unit*> foes;
+        me->GetEnemyListInRadiusAround(me, 60.0f, foes);
+        for (Unit* u : foes)
+            if (u && u->IsCreature() && u->IsAlive() && u->IsInCombat() && static_cast<Creature*>(u)->IsWorldBoss() &&
+                SuiTactic::On(me, SuiTactic::RagnarosHealerMana, u))
+            {
+                needMana = true;
+                break;
+            }
+    }
     bool const needHealth = me->GetHealthPercent() < 30.0f;
     // A protection potion the quartermaster handed out (a school's damage absorbed) goes back up
     // once it has been burned through: from 3.4k health one Fire Blossom kills a caster
@@ -1447,6 +1607,9 @@ bool AiBotAI::TryCombatPotion()
             if (res == SPELL_CAST_OK)
             {
                 m_potionNextMs = now + 3000;
+                if (mana)   // [TACTICS-SCOPE-EXEMPT: diagnostic log only] counted per healer by ragmana.py
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-POTION] %s: drinks %u (spell %u) at %.0f%% mana", me->GetName(),
+                        proto->ItemId, spell->Id, me->GetPowerPercent(POWER_MANA));
                 return true;
             }
             if (mana)
@@ -1547,7 +1710,10 @@ bool AiBotAI::UpdateSpecCombatAI()
         // (below 75 % only: the shield is up 10 s of every 30, a third of the melee's time, and they now step out
         // of a bursting kind at 65 % - 2026-11-09, Majordomo: rogues at ~120 dps each)
         if (GetCombatActiveRole() == ROLE_MELEE_DPS && victim->IsCreature() && static_cast<Creature*>(victim)->IsElite() &&
-            victim->HasAuraType(SPELL_AURA_DAMAGE_SHIELD) && me->GetHealthPercent() < 75.0f)
+            victim->HasAuraType(SPELL_AURA_DAMAGE_SHIELD) && me->GetHealthPercent() < 75.0f &&
+            // [TACTICS] 2026-11-26 R4W29 Ragnaros att. 13: a Son of Flame wears Lava Shield 21857 (a 50-damage reflect) all its
+            // life - rogues under 75 % never hit one again. Gated by SuiTactic::SonsOfFlameRace.
+            !SuiTactic::On(me, SuiTactic::SonsOfFlameRace, victim))
         {   // cb:fold hot per-update detail
             uint32 const nowMs = WorldTimer::getMSTime();
             if (nowMs - m_damageShieldLogMs > 10000)
@@ -1564,6 +1730,8 @@ bool AiBotAI::UpdateSpecCombatAI()
         }
     }
     StopSplashNearCrowdControl(me);
+    if (TrySpawnClumpAoE())
+        return true;   // judge rulings 149/153 (B), gated inside by SuiTactic::SpawnClumpAoE
 
     switch (me->GetClass())
     {
@@ -1954,7 +2122,10 @@ bool AiBotAI::UpdateSpecOutOfCombat(uint8 playerClass, uint8 spec)
                 IsValidHostileTarget(chargeTarget) && me->IsWithinLOSInMap(chargeTarget) &&
                 chargeDistance >= 8.0f && chargeDistance <= 25.0f &&
                 me->IsSpellReady(m_spells.warrior.pCharge->Id) &&
-                !me->HasGCD(m_spells.warrior.pCharge);
+                !me->HasGCD(m_spells.warrior.pCharge) &&
+                // [TACTICS] 2026-11-28 judge ruling 74 (P1): a damage warrior's Charge on Onyxia opened before the tank held her.
+                // Only a tank charges her. Gated by SuiTactic::OnyxiaMainTank.
+                (GetCombatActiveRole() == ROLE_TANK || !SuiTactic::On(me, SuiTactic::OnyxiaMainTank, chargeTarget));
 
             uint32 intendedStance = SP_BATTLE_STANCE;
             if (GetCombatActiveRole() == ROLE_TANK || spec == 2)
@@ -2516,6 +2687,26 @@ bool AiBotAI::UpdateSpecCombatHunter(uint8 spec)
 
     if (distance < 8.0f)
     {   // cb:fold rotation rung, outcome probed at cast
+        // A hunter whose target is held by someone else steps back out of the dead zone before it melees
+        // (2026-11-25 damage bench: on Ragnaros - a huge combat reach - the three hunters cast only Raptor
+        // Strike, Wing Clip and Mongoose Bite all fight, ~150 dps each; the 1 Hz legacy branch that opens
+        // range never ran because a melee rung always fired first on the 4 Hz lane).
+        if (SuiTactic::On(me, SuiTactic::HunterDeadZoneRange) && victim->GetVictim() != me && !me->HasUnitState(UNIT_STATE_ROOT) && GetCombatActiveRole() != ROLE_TANK &&
+            me->GetMotionMaster()->GetCurrentMovementGeneratorType() != DISTANCING_MOTION_TYPE &&
+            !(m_repositionUntilMs && WorldTimer::getMSTime() < m_repositionUntilMs))
+        {
+            if (!me->IsStopped())
+                me->StopMoving();
+            me->GetMotionMaster()->Clear();
+            // MoveDistance counts from the centre (+ bounding radius), not the reach: 25 left hunters 4.5 yd into Ragnaros' dead zone
+            // (reach 20) - they stepped 6-18 times a fight and kept meleeing (R4W29 01:42). Reach + 10 = ~9.5 yd past any edge.
+            if (me->GetMotionMaster()->MoveDistance(victim, victim->GetCombatReach() + 10.0f))
+            {
+                CB_HIT(me->GetGUIDLow(), "cpp-spec: hunter opens range from the dead zone");
+                SuiRaidTelemetry::OnReposition(me, "deadzone");
+                return true;
+            }
+        }
         if (spec == 2 && GetAttackersInRangeCount(8.0f) > 0 && TrySpecSpell(me, SP_DETERRENCE)) return true;   // cb:fold rotation rung, outcome probed at cast
         if (TrySpecSpell(victim, m_spells.hunter.pWingClip)) return true;   // cb:fold rotation rung, outcome probed at cast
         if (TrySpecSpell(victim, m_spells.hunter.pMongooseBite)) return true;   // cb:fold rotation rung, outcome probed at cast
@@ -2810,6 +3001,53 @@ namespace
 {
     std::mutex gDispelClaimLock;
     std::map<ObjectGuid, uint32> gDispelClaims;   // member -> a dispel just landed there (until ms)
+    // judge ruling 64 (2): member -> (dispeller, until ms) - one dispeller per Impending Doom copy (under gDispelClaimLock)
+    std::map<ObjectGuid, std::pair<ObjectGuid, uint32>> gDoomClaims;
+    uint32 constexpr kImpendingDoom = 19702, kLucifron = 12118;
+
+    // ms to the Impending Doom tick on `m` (its 10 s periodic, else what is left of it), -1 without one
+    int32 DoomTickMs(Unit const* m)
+    {
+        SpellAuraHolder const* h = m ? m->GetSpellAuraHolder(kImpendingDoom) : nullptr;
+        if (!h)
+            return -1;
+        for (uint8 i = 0; i < MAX_EFFECT_INDEX; ++i)
+            if (Aura const* a = h->GetAuraByEffectIndex(SpellEffectIndex(i)))
+                if (a->GetModifier()->m_auraname == SPELL_AURA_PERIODIC_DAMAGE && a->GetAuraPeriodicTimer() > 0)
+                    return int32(a->GetAuraPeriodicTimer());
+        return std::max<int32>(0, h->GetAuraDuration());
+    }
+
+    // Lucifron fighting within 80 yd of `me` (the caller gates it), else null
+    Creature* LucifronNear(Player* me)
+    {
+        if (!me || !me->IsInWorld() || me->GetMapId() != SuiTactic::kMoltenCore)
+            return nullptr;
+        Creature* l = me->FindNearestCreature(kLucifron, 80.0f, true);
+        return l && l->IsInCombat() ? l : nullptr;
+    }
+}
+
+// [TACTICS] 2026-11-28 judge ruling 64 (3), B-Lucifron: a member carrying Impending Doom under 2000 hp + a margin, with no dispel
+// claimed on that copy, is a heal target ahead of its tick (CombatBotBaseAI::SelectHealTarget asks these two). Gated by
+// SuiTactic::LucifronDispel.
+bool AiBotDoomTopUpOn(Player* healer)
+{
+    Creature* luc = LucifronNear(healer);
+    return luc && SuiTactic::On(healer, SuiTactic::LucifronDispel, luc);
+}
+
+int32 AiBotDoomTopUpMs(Player* healer, Player const* member)
+{
+    int32 const tick = DoomTickMs(member);
+    if (tick < 0 || member->GetHealth() >= 2000 + 600)
+        return -1;
+    uint32 const now = WorldTimer::getMSTime();
+    std::lock_guard<std::mutex> guard(gDispelClaimLock);
+    auto dc = gDoomClaims.find(member->GetObjectGuid());
+    if (dc != gDoomClaims.end() && dc->second.second > now && dc->second.first != healer->GetObjectGuid())
+        return -1;   // a dispel is on its way to this copy
+    return tick;
 }
 
 float AiBotAI::DispelValue(Player const* member, uint32 dispelMask)
@@ -2940,6 +3178,18 @@ Player* AiBotAI::SelectValuedDispelTarget(SpellEntry const* spell, float minValu
                 break;
             }
     }
+    // [TACTICS] 2026-11-28 judge ruling 64 (B-Lucifron, R5W3 att. 1: 142 Dispel Magic + 48 Cleanse against ~12 Impending Doom
+    // deaths): under Lucifron (1) Impending Doom goes before any other magic, the copy closest to its tick first; (2) a copy another
+    // dispeller has claimed is skipped (one dispeller per target per Doom); (4) his curse comes off the healers first (x3, as
+    // HealersDecursedFirst does under Shazzrah). Gated by SuiTactic::LucifronDispel.
+    bool doomFirst = false;
+    if (Creature* luc = LucifronNear(me))
+        if (SuiTactic::On(me, SuiTactic::LucifronDispel, luc))
+        {
+            doomFirst = (mask & (1 << DISPEL_MAGIC)) != 0;
+            if (mask & (1 << DISPEL_CURSE))
+                healersFirst = true;
+        }
     std::lock_guard<std::mutex> guard(gDispelClaimLock);
     for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
     {
@@ -2957,6 +3207,17 @@ Player* AiBotAI::SelectValuedDispelTarget(SpellEntry const* spell, float minValu
             if (AiBotAI const* mai = dynamic_cast<AiBotAI const*>(m->AI()))
                 if (mai->GetCombatActiveRole() == ROLE_HEALER)
                     value *= 3.0f;
+        if (doomFirst)   // judge ruling 64 (1)/(2), gated above by SuiTactic::LucifronDispel
+        {
+            int32 const tick = DoomTickMs(m);
+            if (tick >= 0)
+            {
+                auto dc = gDoomClaims.find(m->GetObjectGuid());
+                if (dc != gDoomClaims.end() && dc->second.second > now && dc->second.first != me->GetObjectGuid())
+                    continue;   // another dispeller has this copy
+                value = 1000000.0f - float(std::min<int32>(tick, 20000));
+            }
+        }
         auto claim = gDispelClaims.find(m->GetObjectGuid());
         if (claim != gDispelClaims.end() && claim->second > now)
             value *= 0.25f;   // another dispeller just worked there
@@ -3064,8 +3325,27 @@ bool AiBotAI::TrySpecValuedDispel(SpellEntry const* spell, float minValue)
     // 2026-11-15 [TACTICS-SCOPE-EXEMPT: diagnostic log only] which dispel went on whom (Shazzrah's Curse unproven)
     sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-DISPEL] %s: %s on %s", me->GetName(), spell->SpellName[0].c_str(),
         target->GetName());
+    // [TACTICS] 2026-11-28 judge ruling 64 (2): a dispel cast on a member still carrying Impending Doom claims that copy for 2 s -
+    // no second dispeller spends a cast on it while another copy ticks. Gated by SuiTactic::LucifronDispel.
+    bool doomClaim = false;
+    int32 doomTick = -1;
+    if (Creature* luc = LucifronNear(me))
+        if (SuiTactic::On(me, SuiTactic::LucifronDispel, luc))
+        {
+            doomTick = DoomTickMs(target);
+            doomClaim = doomTick >= 0;
+        }
     std::lock_guard<std::mutex> guard(gDispelClaimLock);
     gDispelClaims[target->GetObjectGuid()] = WorldTimer::getMSTime() + 800;
+    if (doomClaim)
+    {
+        uint32 const nowClaim = WorldTimer::getMSTime();
+        for (auto it = gDoomClaims.begin(); it != gDoomClaims.end();)
+            it = it->second.second <= nowClaim ? gDoomClaims.erase(it) : std::next(it);
+        gDoomClaims[target->GetObjectGuid()] = { me->GetObjectGuid(), nowClaim + 2000 };
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-DISPEL] %s: claims the Impending Doom on %s (tick in %d ms, %u hp)",
+            me->GetName(), target->GetName(), doomTick, target->GetHealth());
+    }
     return true;
 }
 
@@ -3426,6 +3706,10 @@ bool AiBotAI::TrySpecPolymorphSpareElite()
     {
         if (!u->IsCreature() || !u->IsAlive() || !u->IsInCombat() || !static_cast<Creature*>(u)->IsElite())
             continue;
+        // [TACTICS] 2026-11-29 judge ruling 153 (C): a Lava Spawn is no elite to hold or CC (fight 3: four warlocks banished the
+        // Annihilator for 200 s on '12-15 elites'). Gated by SuiTactic::SpawnNotSpareElite.
+        if (u->GetEntry() == 12265 && SuiTactic::On(me, SuiTactic::SpawnNotSpareElite, u))
+            continue;
         Unit* v = u->GetVictim();
         Player* vp = v ? v->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
         if (!vp || !group->IsMember(vp->GetObjectGuid()))
@@ -3526,6 +3810,10 @@ bool AiBotAI::TrySpecBanishSpareElite()
     {
         if (!u->IsCreature() || !u->IsAlive() || !u->IsInCombat() || !static_cast<Creature*>(u)->IsElite())
             continue;
+        // [TACTICS] 2026-11-29 judge ruling 153 (C): a Lava Spawn is no elite to hold or CC (fight 3: four warlocks banished the
+        // Annihilator for 200 s on '12-15 elites'). Gated by SuiTactic::SpawnNotSpareElite.
+        if (u->GetEntry() == 12265 && SuiTactic::On(me, SuiTactic::SpawnNotSpareElite, u))
+            continue;
         Unit* v = u->GetVictim();
         Player* vp = v ? v->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
         if (!vp || !group->IsMember(vp->GetObjectGuid()))
@@ -3545,12 +3833,30 @@ bool AiBotAI::TrySpecBanishSpareElite()
         // 2026-11-15 R3W3 MC: the Lava Elementals/Reavers of the Firewalker+Flameguard packs are banished at the pull
         // (every guide; the other two are banish-immune and die first) - not "a spare one" after the raid is losing.
         bool const packBanish = SuiTactic::On(me, SuiTactic::BanishPackElementals, u) && u->GetHealthPercent() >= 40.0f;
-        if (!packBanish && (hitters >= 3 || u->GetHealthPercent() < 80.0f))
+        // [TACTICS] 2026-11-26 judge ruling 2 (R4W29 Ragnaros): a Son of Flame is banished at any health - one per warlock, never
+        // the one the raid is killing (3+ on it). Every Son dead or banished ends his submerge. Gated by SuiTactic::SonsOfFlameBanish.
+        bool const sonBanish = SuiTactic::On(me, SuiTactic::SonsOfFlameBanish, u);
+        // [TACTICS] 2026-11-27 judge ruling 18 (Garr): the last free Firesworn is not banished - it is killed, and each banished
+        // one comes out when the one before it is dead (banish buys time at the pull, it no longer holds one to the end).
+        // Gated by SuiTactic::GarrAddsFirst.
+        if (u->GetEntry() == 12099 && SuiTactic::On(me, SuiTactic::GarrAddsFirst, u))
+        {
+            uint32 freeOthers = 0;
+            for (Unit* o : nearby)
+                if (o != u && o->IsCreature() && o->GetEntry() == 12099 && o->IsAlive() && o->IsInCombat() && !IsBanishedUnit(o) &&
+                    !castTargets.count(o))
+                    ++freeOthers;
+            if (!freeOthers)
+                continue;
+        }
+        if (sonBanish && hitters >= 3)
+            continue;
+        if (!packBanish && !sonBanish && (hitters >= 3 || u->GetHealthPercent() < 80.0f))
             continue;
         AiBotAI* holderAi = dynamic_cast<AiBotAI*>(vp->AI());
         bool const onTank = holderAi && holderAi->GetCombatActiveRole() == ROLE_TANK;
         // Prefer one no tank holds (it is killing someone), then any but a tank's own target.
-        int const score = packBanish ? 3 : (onTank ? (vp->GetVictim() == u ? 0 : 1) : 2);
+        int const score = packBanish ? 3 : sonBanish ? (onTank ? 1 : 2) : (onTank ? (vp->GetVictim() == u ? 0 : 1) : 2);
         if (score > spareScore && CanTryToCastSpell(u, banish))
         {
             spareScore = score;
@@ -3575,13 +3881,35 @@ bool AiBotAI::TrySpecBanishSpareElite()
                     break;
                 }
             }
-    if (!spare || (!packFirst && (active <= cap || spareScore == 0)))
+    // (a Son: any number of warlocks, while one more stays free - SuiTactic::SonsOfFlameBanish, see above)
+    bool const sonSpare = spare && active >= 2 && SuiTactic::On(me, SuiTactic::SonsOfFlameBanish, spare);
+    if (!spare || (!packFirst && !sonSpare && (active <= cap || spareScore == 0)))
         return false;
     if (!TrySpecSpell(spare, banish))
         return false;
     sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-CC] %s: banish %s (guid %u) - %u elites on the raid, %u tanks",
         me->GetName(), spare->GetName(), spare->GetGUIDLow(), active, tanks);
     return true;
+}
+
+// A living healer of my group within `range` (Life Tap is paid back by someone).
+static bool GroupHasHealerNearby(Player* me, float range)
+{
+    Group* group = me->GetGroup();
+    if (!group)
+        return false;
+    for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+    {
+        Player* m = itr->getSource();
+        if (!m || m == me || !m->IsAlive() || !m->IsInMap(me) || !m->IsWithinDistInMap(me, range))
+            continue;
+        uint8 const c = m->GetClass();
+        if (c == CLASS_PRIEST || c == CLASS_PALADIN || c == CLASS_DRUID || c == CLASS_SHAMAN)
+            if (AiBotAI* ai = dynamic_cast<AiBotAI*>(m->AI()))
+                if (ai->GetCombatActiveRole() == ROLE_HEALER)
+                    return true;
+    }
+    return false;
 }
 
 bool AiBotAI::UpdateSpecCombatWarlock(uint8 spec)
@@ -3646,6 +3974,12 @@ bool AiBotAI::UpdateSpecCombatWarlock(uint8 spec)
         if (TrySpecSpell(victim, m_spells.warlock.pShadowBolt)) return true;   // cb:fold rotation rung, outcome probed at cast
     }
 
+    // In a group with a healer a warlock taps at 30 % mana down to half health and lets the healers cover it (2026-11-25
+    // damage bench: on Ragnaros the four warlocks were out of mana 24-38 % of their time alive with 1-3 Life Taps a
+    // fight - the old 12 % mana / 70 % health rule never held there, everyone's health sits under 70 %). Solo: unchanged.
+    bool const healed = SuiTactic::On(me, SuiTactic::RaidLifeTap) && me->GetGroup() && GroupHasHealerNearby(me, 40.0f);   // Gated by SuiTactic::RaidLifeTap
+    if (healed && me->GetPowerPercent(POWER_MANA) < 30.0f && me->GetHealthPercent() > 50.0f && victim->GetVictim() != me &&
+        TrySpecSpell(me, m_spells.warlock.pLifeTap)) return true;   // cb:fold rotation rung, outcome probed at cast
     if (me->GetPowerPercent(POWER_MANA) < 12.0f && me->GetHealthPercent() > 70.0f &&
         TrySpecSpell(me, m_spells.warlock.pLifeTap)) return true;   // cb:fold rotation rung, outcome probed at cast
     if (me->HasSpell(AB_SPELL_SHOOT_WAND) && !me->IsMoving() &&
@@ -3769,8 +4103,17 @@ bool AiBotAI::UpdateSpecCombatDruid(uint8 spec)
         }
         if (trySupportInnervate()) return true;   // cb:fold target selection and cast/defer outcome are probed
         if (m_spells.druid.pRemoveCurse)
-            if (Unit* friendUnit = SelectDispelTarget(m_spells.druid.pRemoveCurse))   // cb:fold rotation rung, outcome probed at cast
+        {
+            // [TACTICS] 2026-11-28 judge ruling 64 (4): under Lucifron a druid's Remove Curse takes the valued pick (his curse off
+            // the healers first, as the mages'), not the plain first-found one. Gated by SuiTactic::LucifronDispel.
+            Creature* luc = LucifronNear(me);
+            if (luc && SuiTactic::On(me, SuiTactic::LucifronDispel, luc))
+            {
+                if (TrySpecValuedDispel(m_spells.druid.pRemoveCurse, 1.0f)) return true;   // cb:fold rotation rung, outcome probed at cast
+            }
+            else if (Unit* friendUnit = SelectDispelTarget(m_spells.druid.pRemoveCurse))   // cb:fold rotation rung, outcome probed at cast
                 if (TrySpecSpell(friendUnit, m_spells.druid.pRemoveCurse)) return true;   // cb:fold rotation rung, outcome probed at cast
+        }
         if (!victim) return false;   // cb:fold rotation rung, outcome probed at cast
         if (victim->GetHealthPercent() > 45.0f && TrySpecAura(victim, 5570)) return true;   // cb:fold rotation rung, outcome probed at cast
         if (TrySpecSpell(victim, m_spells.druid.pWrath)) return true;   // cb:fold rotation rung, outcome probed at cast
@@ -3827,4 +4170,120 @@ bool AiBotAI::UpdateSpecCombatDruid(uint8 spec)
     if (TrySpecSpell(victim, m_spells.druid.pClaw)) return true;   // cb:fold rotation rung, outcome probed at cast
     if (me->GetCombatDistance(victim) > 8.0f && TrySpecSpell(me, m_spells.druid.pDash)) return true;   // cb:fold rotation rung, outcome probed at cast
     return false;
+}
+
+// [TACTICS] 2026-11-29 judge rulings 149 item 2 / 153 (B): 4+ Lava Spawns within 10 yd of one for 5 s or more - the AoE classes
+// hit the clump with what they can hurt (Lava Spawns are fire-immune): a mage within 9 yd Frost Novas first when the clump stands on
+// a healer, else Arcane Explosion, else Blizzard on it from range; a shaman Chain Lightning, a druid Hurricane, a hunter
+// Multi-Shot. Gated by SuiTactic::SpawnClumpAoE.
+bool AiBotAI::TrySpawnClumpAoE()
+{
+    uint8 const cls = me->GetClass();
+    if (cls != CLASS_MAGE && cls != CLASS_SHAMAN && cls != CLASS_DRUID && cls != CLASS_HUNTER)
+        return false;
+    if (GetCombatActiveRole() == ROLE_HEALER || GetCombatActiveRole() == ROLE_TANK || !me->GetMap()->IsRaid() ||
+        me->IsNonMeleeSpellCasted(false) || me->GetPowerPercent(POWER_MANA) < 15.0f)
+        return false;
+    static std::mutex lock;
+    static std::unordered_map<uint64, uint32> since;   // bot -> when it first saw a 4+ clump (continuously)
+    uint64 const key = me->GetObjectGuid().GetRawValue();
+    auto reset = [&]() { std::lock_guard<std::mutex> guard(lock); since.erase(key); return false; };
+    std::list<Creature*> ls;
+    MaNGOS::AnyUnitInObjectRangeCheck check(me, 36.0f);
+    MaNGOS::CreatureListSearcher<MaNGOS::AnyUnitInObjectRangeCheck> search(ls, check);
+    Cell::VisitGridObjects(me, search, 36.0f);
+    std::vector<Creature*> spawns;
+    for (Creature* c : ls)
+        if (c->GetEntry() == 12265 && c->IsAlive() && c->IsInCombat())
+            spawns.push_back(c);
+    // [TACTICS] 2026-11-29 judge rulings 157/159 (1): with no Firelord alive within 40 yd the clump bar is 2 (no Firelord to splash).
+    // Gated by SuiTactic::SpawnClumpAoE.
+    uint32 const bar = (spawns.empty() || !SuiTactic::On(me, SuiTactic::SpawnClumpAoE, spawns.front()) || me->FindNearestCreature(11668, 40.0f, true)) ? 4u : 2u;
+    if (spawns.size() < bar || !SuiTactic::On(me, SuiTactic::SpawnClumpAoE, spawns.front()))
+        return reset();
+    Creature* anchor = nullptr;
+    uint32 best = 0;
+    for (Creature* a : spawns)
+    {
+        uint32 n = 1;
+        for (Creature* b : spawns)
+            if (b != a && a->GetDistance2d(b) <= 10.0f)
+                ++n;
+        if (n > best)
+        {
+            best = n;
+            anchor = a;
+        }
+    }
+    if (!anchor || best < bar)
+        return reset();
+    uint32 const now = WorldTimer::getMSTime();
+    uint32 age = 0;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        age = now - since.emplace(key, now).first->second;
+    }
+    if (age < 5000)
+        return false;
+    // never splash a crowd-controlled enemy at the clump
+    std::list<Unit*> around;
+    me->GetEnemyListInRadiusAround(anchor, 12.0f, around);
+    for (Unit* u : around)
+        if (u && u->IsAlive() && u->HasBreakableByDamageCrowdControlAura())
+            return false;
+    if (CrowdControlBeingCastNear(me, anchor->GetPositionX(), anchor->GetPositionY(), 12.0f))
+        return false;
+    bool onHealer = false;
+    if (Group* g = me->GetGroup())
+        for (GroupReference* itr = g->GetFirstMember(); itr && !onHealer; itr = itr->next())
+            if (Player* m = itr->getSource())
+                if (m->IsAlive() && m->IsInMap(me) && m->GetDistance(anchor) <= 10.0f)
+                    if (AiBotAI* mai = dynamic_cast<AiBotAI*>(m->AI()))
+                        onHealer = mai->GetCombatActiveRole() == ROLE_HEALER;
+    char const* what = nullptr;
+    switch (cls)
+    {
+        case CLASS_MAGE:
+            if (me->GetDistance(anchor) <= 9.0f)
+            {
+                if (onHealer && TrySpecSpell(me, m_spells.mage.pFrostNova))
+                    what = "Frost Nova";
+                else if (TrySpecSpell(me, m_spells.mage.pArcaneExplosion))
+                    what = "Arcane Explosion";
+            }
+            if (!what && TrySpecSpell(anchor, m_spells.mage.pBlizzard))
+                what = "Blizzard";
+            break;
+        case CLASS_SHAMAN:
+            if (TrySpecSpell(anchor, m_spells.shaman.pChainLightning))
+                what = "Chain Lightning";
+            break;
+        case CLASS_DRUID:
+            if (TrySpecSpell(anchor, m_spells.druid.pHurricane))
+                what = "Hurricane";
+            break;
+        case CLASS_HUNTER:
+            if (TrySpecSpell(anchor, m_spells.hunter.pMultiShot))
+                what = "Multi-Shot";
+            break;
+        default:
+            break;
+    }
+    if (!what)
+        return false;
+    static std::unordered_map<uint64, uint32> logNext;
+    bool log = false;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        uint32& nxt = logNext[key];
+        if (now >= nxt)
+        {
+            nxt = now + 5000;
+            log = true;
+        }
+    }
+    if (log)
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[SPAWN-AOE] %s: %s on a clump of %u Lava Spawns around (%.0f, %.0f), standing %u s%s (rulings 149/153 B)",
+            me->GetName(), what, best, anchor->GetPositionX(), anchor->GetPositionY(), age / 1000, onHealer ? ", on a healer" : "");
+    return true;
 }

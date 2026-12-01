@@ -808,6 +808,7 @@ public:
     bool TrySpecPurgeEnemy(SpellEntry const* spell);
     bool TrySpecTranquilize();
     bool TrySpecBanishSpareElite();
+    bool TrySpawnClumpAoE();   // judge rulings 149/153 (B), SuiTactic::SpawnClumpAoE
     bool TrySpecPolymorphSpareElite();
     bool TryCombatPotion();
     // Creatures seen getting back up after falling (a pack that must die together).

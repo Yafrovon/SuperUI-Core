@@ -91,6 +91,56 @@ namespace SuiTactic
         WhelpsOffHealers,        // Onyxia's (elite) whelps on a healer are peeled like small adds: melee always, ranged within 25 yd
         NoPlanSkipHolds,         // a Firelord/Annihilator skipped for having no plan stays skipped; what it stands in front of waits with it
         AmbushSkipHolds,         // a patrol skipped for having no ambush stays skipped; a pull whose walk passes it waits with it
+        RouteRunner,             // the raid runs its fixed route (sui-raid-route.json) and live pull orders, no reactive planning
+        HumanRest,               // on a route the raid rests like people do: healers' mana and real wounds, not every bar full
+        NoHoldByBossRoom,        // a big lone creature is not held where it aggroed within 60 yd of an idle boss's pack
+        RebounderAllowlist,      // in these raids only Core Ragers count as healing themselves whole; nothing new is learned
+        HoundCampOffBoss,        // an Ancient Core Hound is brought back to a camp at least 85 yd from an idle boss
+        RagnarosMeleeThreat,     // whoever stands in his melee reach keeps under the tank's threat; ranged out of reach never holds
+        HunterDeadZoneRange,     // a hunter whose target is held by someone else steps out of the dead zone before it melees
+        RaidLifeTap,             // a warlock with a healer near taps at 30 % mana down to half health
+        RagnarosRangedOutOfReach, // ranged and healers stand outside his melee reach (+3 yd): spells measure from his 20 yd reach
+        RagnarosTankHealers,     // three healers in five lean on the tanks, and every healer takes a tank under 65 %
+        RagnarosRangedBand,      // ranged spread and clear within their spell range from his reach (28 yd), not 33 yd from his body
+        SonsOfFlameRace,         // Ragnaros' Sons are a damage race: no threat holds, melee swing through their 50-damage Lava Shield
+        SonsOfFlamePickup,       // tanks claim the nearest Son at the spawn and hold it; casters keep clear of tanked Sons; tanks healed first
+        SonsOfFlameBanish,       // warlocks keep one Son each banished (never the kill target, never the last free one)
+        RagnarosHealerMana,      // healers drink a mana potion / rune once a whole potion's mana is missing, not at 25 %
+        RaidPrepSets,            // the autopilot sells junk, puts on a boss's wearSet and groups the tanks with the tank paladin
+        RuneNeedsQuintessence,   // a Molten Core rune is doused only by a member casting Aqual/Eternal Quintessence on it
+        GarrAddsFirst,           // Garr: no damage on him while a Firesworn lives; the banished come out one at a time
+        LavaSpawnSpread,         // Firelord packs: at most 3 damage dealers per Lava Spawn, the rest on a Firelord; no far chase
+        GeddonFarLure,           // Baron Geddon: lured at the far end of his walk, camp > 75 yd off it and > 100 yd from P91261
+        P91261Kite,              // Lava pack P91261 (inside Geddon's loop): pulled alone in his lap window, kited to a far camp
+        GeddonDrag,              // Baron Geddon: the tank drags him 109 yd north to a camp > 100 yd from P91261, healers walk out
+        MagmadarFireFront,       // Magmadar: a fire escape never ends inside his front cone
+        OnyxiaMainTank,          // Onyxia: no tank takes her off her holder untaunted; healers pre-move out of the long breath lane
+        OnyxiaLandingTaunt,      // landed (P3) on someone outside her pair: whichever pair tank is not her victim taunts her, facing her
+        OneTaunterPerTarget,     // one taunter per target per 3 s (a claim keyed by the target's guid)
+        WhelpShoutsEarly,        // whelp-post shouts: Demoralizing Shout at 1 bare whelp (was 2), Challenging Shout at 3 loose (was 4)
+        WhelpWaveTanksFirst,     // healers hold heals on members above 40 % for 2 s after each whelp wave spawns
+        OnyxiaHealerSpots,       // fixed healer spots: per breath lane at a flight point (5 north / 4 south), P3 flank spots by her landing
+        WhelpGroupGuards,        // one whelp tank and 1-2 mages per healer group, within 8 yd of the group's fixed spot
+        ChallengingShoutForP2,   // Onyxia: Challenging Shout only after her liftoff, never on the tunnel Onyxian Warders
+        WalkerFirstTag,          // MC walkers: one that blocks routed steps twice is the next pull, tagged at the clearest point of its walk
+        ComputedRouteSpot,       // MC: a routed step with no data spot gets a computed pull spot on the camp line, never the pack itself
+        WalkOutReach,            // the walk out to a pull never crosses the hybrid bar (target reach+1, linked mates reach, unlinked reach+7)
+        RiserBurstCoverage,      // the burst: a floored hound nobody is on gets the 2-3 nearest bots with sight (ranged walk to sight)
+        LucifronDispel,          // Lucifron: Impending Doom first (soonest tick), one dispeller per copy, top-up, curse off healers
+        OnyxiaP1Drag,            // Onyxia P1: only her victim moves her - turn in place near the anchor, <= 4 yd melee drag steps, else hold in place
+        OnyxiaP3InPlace,         // Onyxia P3: held where she landed, head to the nearest wall away from the raid; the second pair tank at her flank
+        OnyxiaP3ThreatDelay,     // Onyxia P3: damage waits 3 s after a tank first holds her after the landing (Taunt landed or first hit)
+        OnyxiaP3PairFromLiftoff, // Onyxia P3: the landing pair = the two tanks kept off guard duty at liftoff; replacements from the backups, never a guard
+        OnyxiaGuardSpotFirst,    // Onyxia guard mages: at the guard spot no spread/clear/sight/chase/peel step moves them, only a current-breath dodge
+        OnyxiaBreathPreMove,     // Onyxia P2: at each flight point every member within the forecast lane + 5 yd walks to the nearest point outside it
+        WalkClearOfPacks,        // MC: every leader walk between steps keeps reach + 7 from every idle non-target pack: re-route, else pull it next, else restore
+        FirelordCampHold,        // MC Firelord area (ruling 151): tanks hold their mobs within 15 yd of the camp, melee no chase past it, ranged within 30 yd
+        ImpRoomPlainPacks,       // MC imp room (ruling 156): Surgers 56841-56843 and the room's imps as plain packs - no walker timing for them
+        WalkDeferredPacks,       // MC routes (ruling 155 (1) / 148): walks + camp checked against deferred/skipped steps' live packs only
+        ImpRoomSurgerHandoff,    // MC imp room (ruling 155 (2)): a Surger step beside a pack goes to the ambush at once, not the 150 s hold
+        SpawnYoungestFirst,      // MC Lava Spawns (ruling 153 A): the raid's spawn = the youngest (10 s to its Split); no 3-dealer cap under 10 s; ranged may chase
+        SpawnClumpAoE,           // MC Lava Spawns (rulings 149/153 B): 4+ within 10 yd for 5 s -> mages/shamans/druids/hunters hit the clump (no fire)
+        SpawnNotSpareElite,      // MC Lava Spawns (ruling 153 C): not counted as elites by the warlock/mage spare-elite CC
         Count
     };
 
@@ -244,6 +294,106 @@ namespace SuiTactic
           "2026-11-23 R4W17 MC 14:32 P56721: Firelord 91283 held 60 s with no plan and was skipped for 10 min, and the next second 'Firelord stands in the way of Molten Giant - it goes first' made it the target again; pulled unplanned at 14:32:58, 39/40, Firelord 79 %, Annihilator 7 %, the raid on Lava Spawns. Same class as corridor-skip-holds (R4W11)" },
         { AmbushSkipHolds,        "ambush-skip-holds",       { kMoltenCore }, { 12101, 11673 },
           "2026-11-23 R4W18 MC 18:04-18:07 corridor: Lava Surger 56839 skipped 15 min at 18:04:13 (no ambush three times running) was un-skipped 52 s later by 'Lava Surger stands 28 yd from the walk to Molten Destroyer - it goes first'; it woke on the way in at (1155,-588), five Firelords/Annihilators and Ancient Core Hound R56854 joined at +27-44 s, 40/40 in 106 s" },
+        { RouteRunner,            "route-runner",            { kMoltenCore, kOnyxia }, {},
+          "2026-11-23 owner: the bots must raid like people - a fixed weekly route, a raid leader calling pulls. R4W17 MC took 223 min to Ragnaros: 73 min in combat, ~150 min between fights (planner waits, rests, walks)" },
+        { HumanRest,              "human-rest",              { kMoltenCore, kOnyxia }, {},
+          "2026-11-23 R4W17 MC: the raid rested after every pull until all 40 had 80 % health and 70 % mana (~37 min a night); on a route it rests only for healers under 45 % mana, tanks under 80 % health or anyone under 50 %" },
+        { NoHoldByBossRoom,       "no-hold-by-boss-room",    { kMoltenCore }, { 11673 },
+          "2026-11-24 R4W21 09:30 Garr att. 1: an Ancient Core Hound tagged on its walk was held where it aggroed at (736,-509), ~47 yd from Garr's centre (outside the 45 yd idle check; he loops 25 yd) - Garr and 8 Firesworn joined at +3 s, 40/40" },
+        { RebounderAllowlist,     "rebounder-allowlist",     { kMoltenCore, kOnyxia }, {},
+          "2026-11-25 R4W25 01:41: the learned rebounder list held Firelord 11668, Lava Annihilator 11665, Flame Imp 11669, Firesworn 12099, Majordomo 12018, Ragnaros 11502, Onyxian Warder 12129 and others - the kill order skipped them all; mages and warlocks focused Lava Spawns 28-34 times each and the Firelords never (572k damage into spawns vs 74k into the pair, 4 pair wipes in 4 nights)" },
+        { HoundCampOffBoss,       "hound-camp-off-boss",     { kMoltenCore }, { 11673 },
+          "2026-11-25 R4W26 07:25 and R4W22 13:45, Garr att. 1 both times: his room hound 56855 was tagged and brought back to a camp about 60 yd from Garr (750,-502)/(753,-530) - he loops 25 yd about his spot; Garr and 8 Firesworn joined at +17/+20 s, 40/40" },
+        { HunterDeadZoneRange,    "hunter-dead-zone-range",  { kMoltenCore, kOnyxia }, {},
+          "2026-11-25 damage bench: on Ragnaros (R4W28 19:04, att. at 40 %) the three hunters cast only Raptor Strike, Wing Clip and Mongoose Bite - 145-155 dps - his combat reach put them inside the 8 yd dead zone and the 4 Hz melee rung always fired before the 1 Hz range opener; on the bench dummy the same" },
+        { RaidLifeTap,            "raid-life-tap",           { kMoltenCore, kOnyxia }, {},
+          "2026-11-25 damage bench: on Ragnaros the four warlocks were out of mana 24-38 % of their time alive with 1-3 Life Taps a fight (rule: under 12 % mana AND over 70 % health - nobody is over 70 % there)" },
+        { RagnarosRangedOutOfReach, "ragnaros-ranged-out-of-reach", { kMoltenCore }, { 11502 },
+          "2026-11-26 R4W29 Ragnaros att. 3-5 (build 1ae03a9c): after each Wrath threat reset he swapped onto mages and healers (att. 5: Doctormaster, Souldragon, Gankreaper, Nerret x3) and Elemental Fire (2.2-2.6k on every swing) killed ranged - the ranged keep was 14 yd from his 1 yd body, his melee reach is 22.8 yd from his centre" },
+        { RagnarosTankHealers,    "ragnaros-tank-healers",   { kMoltenCore }, { 11502 },
+          "2026-11-26 R4W29 Ragnaros att. 3-5: the main tank died after 15-20 s every pull (melee ~800 + Elemental Fire 2.2-2.6k + 600 ticks a swing on 7.7k health), healed 0 / 6.5k in his last 8 s; only 3 of 9 healers were tank healers (guid % 5 < 2), the rest came at 40 % - two seconds from dead" },
+        { RagnarosRangedBand,     "ragnaros-ranged-band",    { kMoltenCore }, { 11502 },
+          "2026-11-26 R4W29 Ragnaros att. 6-8 (build 2b0d36a7): with the ranged out of his reach their spread/clear spots were still capped 33 yd from his 1 yd body and 35-38 yd from the leader - an 8 yd band from 26 to 34 yd of his centre; Intense Heat (20 yd) was the top source, 180-215k a pull, att. 8 killed five in one burst at 161 s" },
+        { SonsOfFlameRace,        "sons-of-flame-race",      { kMoltenCore }, { 12143 },
+          "2026-11-26 R4W29 Ragnaros att. 12-13 (kill order on the Sons): 27 alive at the submerge, one of eight Sons died in 40 s - damage dealers held at the holder's threat on fresh Sons (0 vs 0, the holder a rogue or a caster) and rogues under 75 % waited out Lava Shield 21857, a permanent 50-damage reflect; the Sons killed 23" },
+        { SonsOfFlamePickup,      "sons-of-flame-pickup",    { kMoltenCore }, { 12143 },
+          "2026-11-26 R4W29 Ragnaros, 12 pulls of the deaths round (judge ruling 2): in the submerge the Sons spent 2075 s on non-tanks, 210 s on tanks; Son melee made 212 of ~310 phase kills; 0 of 12 pulls reached the emerge" },
+        { SonsOfFlameBanish,      "sons-of-flame-banish",    { kMoltenCore }, { 12143 },
+          "2026-11-26 R4W29 Ragnaros (judge ruling 2): the banish-spare-elite cap ((tanks+1)/2, skips under 80 % or 3+ hitters) banished a Son twice in a log; every Son dead or banished ends the submerge (boss_ragnaros.cpp Allbanished)" },
+        { RagnarosHealerMana,     "ragnaros-healer-mana",    { kMoltenCore }, { 11502 },
+          "2026-11-26 R4W29 Ragnaros deaths round (judge ruling 1 step 3): healers under 10 % mana for 30-60 % of their alive time; drinking at 25 % left the second potion on cooldown at the 180 s submerge" },
+        { RaidPrepSets,           "raid-prep-sets",          { kMoltenCore }, {},
+          "2026-11-26 R4W29 Ragnaros (judge rulings 3/5): the FR kit, the tank sets, the aura groups and the bag room were GM setup between pulls; a night must need no GM commands" },
+        { RuneNeedsQuintessence,  "rune-needs-quintessence", { kMoltenCore }, {},
+          "2026-11-27 rerun 5 (judge ruling 11): the autopilot doused the runes with GameObject::Use(me), skipping the Aqual Quintessence a player needs (Hydraxian Honored + Hands of the Enemy) - Majordomo at Neutral, which no 2006 guild could summon" },
+        { GeddonFarLure,          "geddon-far-lure",         { kMoltenCore }, { 12056 },
+          "2026-11-27 R5W1 Geddon att. 1-3 + R5W0 att. 1 (judge ruling 27): P91261 sits inside Baron Geddon's loop, 9 yd off his walk - every pull of it on the walk brought him at +0-12 s, 40/40" },
+        { P91261Kite,             "p91261-kite",             { kMoltenCore }, { 11666, 11667, 12076 },
+          "2026-11-27 judge ruling 28: ruling 27's far lure had no legal camp (a ledge ringed by lower ground and packs); R5W0 att. 2 killed P91261 550 yd from his walk, then P91277, then Geddon alone (12 dead) - the pack is pulled out of his patrol" },
+        { GeddonDrag,             "geddon-drag",             { kMoltenCore }, { 12056 },
+          "2026-11-27 judge ruling 32: the old lure is 43 yd from P91261 and his fights there pulled it (36 of 68); the pickup moves to (690,-810) and his tank walks him 109 yd north to (720,-712), > 100 yd from the pack" },
+        { OnyxiaMainTank,         "onyxia-main-tank",        { kOnyxia }, { 10184 },
+          "2026-11-27 R5W2 Onyxia att. 1-2 (judge ruling 39): a no-taunt tank took her off the main tank at +6 s (3 rogues dead at +16/17 s); healers found no pre-move spot for the long north-south breath lane and died in 22-58 yd dodges" },
+        { MagmadarFireFront,      "magmadar-fire-front",     { kMoltenCore }, { 11982 },
+          "2026-11-27 R5W1 Magmadar att. 1-3 (judge ruling 33): 29-38 fire -> front -> fire bounces in the first 120 s (week-0 kill 18); 14 dead to fire, 5 healers, before any tank fell" },
+        { LavaSpawnSpread,        "lava-spawn-spread",       { kMoltenCore }, { 11668, 12265 },
+          "judge ruling 76 fix 2 (R5W3/W4 s43 Lava Spawn runaways, +317 / +100): at most 3 damage dealers per spawn, the rest on a Firelord" },
+        { GarrAddsFirst,          "garr-adds-first",         { kMoltenCore }, { 12057, 12099 },
+          "2026-11-27 R5W0 Garr att. 2 (judge ruling 18): Garr 100 -> 8 % while 2 Firesworn stayed banished past 300 s; Massive Eruption at 6:00 (boss_garr.cpp) killed 24 through them" },
+        { RagnarosMeleeThreat,    "ragnaros-melee-threat",   { kMoltenCore }, { 11502 },
+          "2026-11-25 R4W28 18:39 Ragnaros att. 1 44 %: 45 target swaps, 24 by threat, on a tank 59 % of the fight (every attempt in the history: 15-31 threat turns). His script resets threat with each Wrath of Ragnaros (25-30 s) and takes the top threat in melee reach - a healer at 15 s, melee damage dealers after every knockback" },
+        { OnyxiaLandingTaunt,     "onyxia-landing-taunt",    { kOnyxia }, { 10184 },
+          "2026-11-28 judge ruling 74 (P3 touchdown): only the meeting pair tank taunted her, Taunt failed with result 124 (SPELL_FAILED_UNIT_NOT_INFRONT - not faced), and she stayed on casters after the landing" },
+        { OneTaunterPerTarget,    "one-taunter-per-target",  { kOnyxia }, { 10184, 11262 },
+          "2026-11-28 judge ruling 74 (P3 touchdown): her pair tanks' taunts on the same target in the same window - one taunter per target per 3 s" },
+        { WhelpShoutsEarly,       "whelp-shouts-early",      { kOnyxia }, { 11262 },
+          "2026-11-28 judge ruling 74 (whelps): the post tanks shouted late - Demoralizing Shout waited for 2 bare whelps, Challenging Shout for 4 loose ones while the wave was already on the healers" },
+        { OnyxiaHealerSpots,      "onyxia-healer-spots",     { kOnyxia }, { 10184 },
+          "2026-11-28 judge ruling 74 (P2/P3 healers): the ring search for a pre-move spot out of the breath lane sent healers 22-58 yd, alone, some into the next lane or the whelp spawns; a fixed spot per lane (split by guid, 5 north / 4 south) and P3 flank spots by her landing point" },
+        { WhelpGroupGuards,       "whelp-group-guards",      { kOnyxia }, { 10184 },
+          "2026-11-28 judge ruling 74 (whelps): the whelps that ran at the healers' spots had nobody there - every off-tank stood at a spawn point and the mages' area spells were elsewhere" },
+        { ChallengingShoutForP2,  "challenging-shout-for-p2", { kOnyxia }, { 10184, 12129 },
+          "2026-11-28 judge ruling 96 (b): Challenging Shout (10 min cooldown) was spent on the tunnel Onyxian Warders and in her lair before her liftoff; it is kept for the P2 whelp waves" },
+        { WalkerFirstTag,         "walker-first-tag",        { kMoltenCore }, { 11673, 12101 },
+          "2026-11-28 judge ruling 100 (A): R5W5 MC make-up, 1 fight in 26 min - s11/s13/s14/s17 skipped under ruling 75 (a hound or Surger whose loop crosses the pack never projected clear, 12 WAITs), s12/s15/s16/s18 deferred by the 150 s walker hold; a hound walks through the Giants 56716/56717" },
+        { ComputedRouteSpot,      "computed-route-spot",     { kMoltenCore }, {},
+          "2026-11-28 judge rulings 104 (c) / 105 (3): R5W5 s17 imp pack 20:52:59 - a no-spot routed step pulls from the pack's own position; the leader tagged at 4 yd with no shot, Surger 56841 joined, 2 dead (Onyxia keeps her own pull)" },
+        { WalkOutReach,           "walk-out-reach",          { kMoltenCore, kOnyxia }, {},
+          "2026-11-28 judge rulings 101/105/106: R5W5 20:41:15 s13 Firelord 91293 and 17:11:23 s43 Firelord 56734 - the leader walked onto the target with no sight, 'aggroed at 0 yd', no shot; off in sui-tactics-off.txt = fallback (d)" },
+        { WhelpWaveTanksFirst,    "whelp-wave-tanks-first",  { kOnyxia }, { 11262 },
+          "2026-11-28 judge ruling 74 (whelps): each new wave runs at whoever has threat on it - the healers' first heals in the wave's first seconds put it on them before the post tanks' shouts" },
+        { RiserBurstCoverage,     "riser-burst-coverage",    { kMoltenCore }, { 11671 },
+          "2026-11-28 judge ruling 118 (R5W6 night 2, P56629 fight 3, 23:15:33): in burst window 1 hound 56632 lay at 7-8 % 45-73 yd off, out of sight of most bots, with nobody on it while 13+ bots stayed on 56633 (riser-burst-focus: stay on your own low one); the window failed" },
+        { LucifronDispel,         "lucifron-dispel",         { kMoltenCore }, { 12118 },
+          "2026-11-28 judge ruling 64 (B-Lucifron, R5W3 att. 1): 142 Dispel Magic + 48 Cleanse + 155 Remove Lesser Curse against ~12 Impending Doom deaths (mostly rogues and warlocks) - throughput and priority, not absence" },
+        { OnyxiaP1Drag,           "onyxia-p1-drag",          { kOnyxia }, { 10184 },
+          "2026-11-29 judge ruling 126 (a): R5W6 att. 2 P1 ~160 s - the ruling-98 step stood the leader beyond her anchor at (-9.3, -216.8) for ~90 s while she stood 24 yd off and hit him from her 23 yd reach; two tanks stepped her in turn" },
+        { OnyxiaP3InPlace,        "onyxia-p3-in-place",      { kOnyxia }, { 10184 },
+          "2026-11-29 judge ruling 126 (b): R5W6 att. 2 P3 - Flame Breath killed 3 tanks and 1 ranged; the head spot was fixed off the north landing spot and the second pair tank stood 4 yd beside the first, inside her front" },
+        { OnyxiaP3ThreatDelay,    "onyxia-p3-threat-delay",  { kOnyxia }, { 10184 },
+          "2026-11-29 judge ruling 126 (b) / ruling 49 item 2: 59 swaps on R5W6 att. 2, 43 by threat; damage waits ~3 s after the landing Taunt lands or the tank's first hit" },
+        { OnyxiaP3PairFromLiftoff, "onyxia-p3-pair-from-liftoff", { kOnyxia }, { 10184 },
+          "2026-11-29 judge ruling 126 (c): R5W6 att. 2 the liftoff roster kept Boomwarrior and Ironwarden off guard duty, but the 42 % pair choice took Bubbleguy, then Sylwhisper and Shieldwall - both guard slots emptied ('none left')" },
+        { OnyxiaGuardSpotFirst,   "onyxia-guard-spot-first", { kOnyxia }, { 10184 },
+          "2026-11-29 judge ruling 126 (d): R5W6 att. 2 guard mages Wildsneak and Doctormaster walked to the south guard spot and were moved 9 yd east (to x -52) every few seconds for ~60 s (01:47:33-01:48:32) - the silent ranged spread step (MaintainRangedSpacing) against the guard tank 3 yd away" },
+        { WalkClearOfPacks,       "walk-clear-of-packs",     { kMoltenCore }, {},
+          "2026-11-29 judge ruling 129 (1): W6 MC fight 8 (02:14:07-14) the leader walked from (1172,-607) to s10's camp (1127,-720) through Firelord 91256 + Annihilator 56800 (s8/s9's deferred pack, hound 56851 had no tag point) and woke them at 0 yd - +283 Lava Spawns, 40/40" },
+        { FirelordCampHold,       "firelord-camp-hold",      { kMoltenCore }, { 11668, 11665, 12265 },
+          "2026-11-29 judge ruling 151 (ii): R5W6 MC fights 4-5 (07:34 / 07:42) in the Firelord area (Firelords 91256 91280 56800 56728, Annihilators 56786 56796 91273 56720, their Lava Spawns) - a 30 yd drift woke three Firelords, fight 5 drifted 140 yd south into Surger 56839 (spawn list in SuiAutopilot.cpp FirelordAreaUnit)" },
+        { ImpRoomPlainPacks,      "imp-room-plain-packs",    { kMoltenCore }, { 11669, 12101 },
+          "2026-11-29 judge ruling 156 (restoration to W3/W4): W7 n2 09:13-09:17 all three imp-room Surgers had NO TAG POINT (clearance -9.6/-0.0/-1.2 yd) and the imp steps s17/s20 waited on their projection; the room stayed up until the raid camped beside it (fight 2, 61 s, won). W3/W4 pulled the room as packs" },
+        { WalkDeferredPacks,      "walk-deferred-packs",     { kMoltenCore }, {},
+          "2026-11-29 judge ruling 155 (1) (ruling 148's narrowed walk check): W7 MC n2 fight 10 (08:57:44-08:58:57, 35/40) - the imp room's steps s16-s21 were all deferred or skipped, s22's pull walked back from (989,-964) past s21's imps at ~10 yd and the fight woke 26 imps + 2 Surgers" },
+        { ImpRoomSurgerHandoff,   "imp-room-surger-handoff", { kMoltenCore }, { 12101 },
+          "2026-11-29 judge ruling 155 (2): W7 MC n2 08:44-08:51 the imp room's Surger steps s16/s18/s19 each held 150 s beside the imps ('the walker never came clear') and were deferred - no ambush ever ran; the room stayed up behind the route" },
+        { SpawnYoungestFirst,     "spawn-youngest-first",    { kMoltenCore }, { 12265 },
+          "2026-11-29 judge ruling 153 (A): W7 MC n1 fight 3 (08:01:35-08:05:57, 40/40) 260 Lava Spawns joined and 2 died - a spawn Splits at 10 s (EventAI 1226502) and despawns, ~15.3k HP needs ~1.5k dps from birth; the 3-dealer cap (~0.9k) and the oldest-first raid target (107 target changes) lost every spawn's damage" },
+        { SpawnClumpAoE,          "spawn-clump-aoe",         { kMoltenCore }, { 11668, 12265 },
+          "2026-11-29 judge rulings 149 (2) / 153 (B): W7 MC fight 4 clumps of 10 for 11 s, fight 3 clumps of 11, dealers per spawn 0 - the area spells never went out on them (Lava Spawns are fire-immune, school mask 4)" },
+        { SpawnNotSpareElite,     "spawn-not-spare-elite",   { kMoltenCore }, { 12265 },
+          "2026-11-29 judge ruling 153 (C): W7 MC n1 fight 3 four warlocks kept Lava Annihilator 56728 banished from 08:02:16 to the wipe (7 Banishes, '12-15 elites on the raid, 6 tanks' - the Lava Spawns counted) - it ended at 90 %" },
+        { OnyxiaBreathPreMove,    "onyxia-breath-pre-move",  { kOnyxia }, { 10184 },
+          "2026-11-29 judge ruling 127 (e): R5W6 att. 1 Deep Breath killed 10 (4 healers, 5 ranged, 1 tank); 6 of 10 had no pre-move, the reactive dodge fired 4-8 s before death with 14-42 yd to go, the healers' table walks were 46-87 yd" },
 
 
 

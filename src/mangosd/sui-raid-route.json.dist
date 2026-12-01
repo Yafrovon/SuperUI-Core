@@ -1,0 +1,973 @@
+{
+ "_about": "MC route from R4W17's winning pulls (2026-11-23 13:16:52 - 2026-11-23 17:00:00), built by mkroute.py; edit freely",
+ "409": {
+  "steps": [
+   {
+    "id": "s1",
+    "pull": [
+     56704,
+     56705
+    ],
+    "note": "Molten Giant"
+   },
+   {
+    "id": "s2",
+    "pull": [
+     56733
+    ],
+    "camp": [
+     1116.0,
+     -530.0
+    ],
+    "note": "Firelord"
+   },
+   {
+    "id": "s3",
+    "pull": [
+     56777
+    ],
+    "camp": [
+     1116.0,
+     -530.0
+    ],
+    "note": "Firelord"
+   },
+   {
+    "id": "s4",
+    "pull": [
+     91274
+    ],
+    "camp": [
+     1121.0,
+     -537.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s5",
+    "pull": [
+     56714,
+     56715
+    ],
+    "camp": [
+     1131.0,
+     -529.0
+    ],
+    "note": "Molten Giant"
+   },
+   {
+    "id": "s6",
+    "pull": [
+     56839
+    ],
+    "camp": [
+     1131.0,
+     -529.0
+    ],
+    "note": "Lava Surger (patrol: held at the camp while beside a pack)"
+   },
+   {
+    "id": "s7",
+    "pull": [
+     56786,
+     56796,
+     56854
+    ],
+    "camp": [
+     1131.0,
+     -529.0
+    ],
+    "note": "Ancient Core Hound, Lava Annihilator"
+   },
+   {
+    "id": "s8",
+    "pull": [
+     56800,
+     91256
+    ],
+    "camp": [
+     1172.0,
+     -609.0
+    ],
+    "note": "Firelord, Lava Annihilator"
+   },
+   {
+    "id": "s9",
+    "pull": [
+     56851
+    ],
+    "camp": [
+     1172.0,
+     -609.0
+    ],
+    "note": "Ancient Core Hound (patrol: held at the camp while beside a pack)"
+   },
+   {
+    "id": "s10",
+    "pull": [
+     56720,
+     56728
+    ],
+    "camp": [
+     1127.0,
+     -720.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s11",
+    "pull": [
+     56716,
+     56717
+    ],
+    "camp": [
+     1127.0,
+     -720.0
+    ],
+    "note": "Molten Giant"
+   },
+   {
+    "id": "s12",
+    "pull": [
+     56853
+    ],
+    "camp": [
+     1096.0,
+     -780.0
+    ],
+    "note": "Ancient Core Hound (patrol: held at the camp while beside a pack)"
+   },
+   {
+    "id": "s13",
+    "pull": [
+     91293
+    ],
+    "camp": [
+     1060.0,
+     -764.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s14",
+    "pull": [
+     56736
+    ],
+    "camp": [
+     1082.0,
+     -758.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s15",
+    "pull": [
+     56840
+    ],
+    "camp": [
+     1041.0,
+     -765.0
+    ],
+    "note": "Lava Surger (patrol: held at the camp while beside a pack)"
+   },
+   {
+    "id": "s16",
+    "pull": [
+     56841
+    ],
+    "camp": [
+     1039.0,
+     -810.0
+    ],
+    "note": "Lava Surger (patrol: held at the camp while beside a pack)"
+   },
+   {
+    "id": "s17",
+    "pull": [
+     56584,
+     56585,
+     56586,
+     56587,
+     56588,
+     56589,
+     56590,
+     56591,
+     56592,
+     56593
+    ],
+    "camp": [
+     1039.0,
+     -810.0
+    ],
+    "note": "Flame Imp"
+   },
+   {
+    "id": "s18",
+    "pull": [
+     56843
+    ],
+    "camp": [
+     1039.0,
+     -810.0
+    ],
+    "note": "Lava Surger (patrol: held at the camp while beside a pack)"
+   },
+   {
+    "id": "s19",
+    "pull": [
+     56842
+    ],
+    "camp": [
+     1039.0,
+     -810.0
+    ],
+    "note": "Lava Surger (patrol: held at the camp while beside a pack)"
+   },
+   {
+    "id": "s20",
+    "pull": [
+     56557,
+     56558,
+     56559,
+     56560,
+     56561,
+     56562,
+     56563,
+     56564,
+     56565,
+     56566,
+     56567,
+     56568,
+     56569,
+     56570,
+     56571,
+     56572,
+     56573
+    ],
+    "camp": [
+     1039.0,
+     -810.0
+    ],
+    "note": "Flame Imp"
+   },
+   {
+    "id": "s21",
+    "pull": [
+     56594,
+     56595,
+     56596,
+     56597,
+     56598,
+     56599,
+     56601,
+     56602,
+     56603,
+     56604
+    ],
+    "camp": [
+     1039.0,
+     -810.0
+    ],
+    "note": "Flame Imp"
+   },
+   {
+    "id": "s22",
+    "pull": [
+     56634,
+     56635,
+     56636,
+     56637,
+     56638
+    ],
+    "camp": [
+     954.0,
+     -929.0
+    ],
+    "note": "Core Hound"
+   },
+   {
+    "id": "s23",
+    "pull": [
+     56605,
+     56606,
+     56607
+    ],
+    "planner": true,
+    "boss": "Lucifron",
+    "note": "Lucifron (boss: planner) (direct: Lucifron himself is the target - the free pick took P56629 while he walked past, R4W20 03:40/03:50, R4W21 08:14)",
+    "direct": true
+   },
+   {
+    "id": "s24",
+    "pull": [
+     56629,
+     56630,
+     56631,
+     56633,
+     56639,
+     56640,
+     56641,
+     56642,
+     56643
+    ],
+    "camp": [
+     1017.0,
+     -975.0
+    ],
+    "note": "Core Hound (after Lucifron: moving it first drew him in at +63 s, R4W20 03:50)"
+   },
+   {
+    "id": "s25",
+    "pull": [
+     56650,
+     56651,
+     56652,
+     56653,
+     56654
+    ],
+    "camp": [
+     1040.0,
+     -987.0
+    ],
+    "note": "Core Hound"
+   },
+   {
+    "id": "s26",
+    "pull": [
+     56644,
+     56646,
+     56647,
+     56648,
+     56649
+    ],
+    "camp": [
+     1061.0,
+     -981.0
+    ],
+    "note": "Core Hound"
+   },
+   {
+    "id": "s27",
+    "pull": [
+     56683
+    ],
+    "planner": true,
+    "boss": "Magmadar",
+    "note": "Magmadar (boss: planner)"
+   },
+   {
+    "id": "s28",
+    "pull": [
+     56549,
+     56555,
+     56556,
+     56574,
+     56575,
+     56576,
+     56577,
+     56578,
+     56579,
+     56580,
+     56581,
+     56582,
+     56583
+    ],
+    "camp": [
+     1061.0,
+     -981.0
+    ],
+    "note": "Flame Imp"
+   },
+   {
+    "id": "s29",
+    "pull": [
+     56747,
+     56748
+    ],
+    "camp": [
+     1061.0,
+     -981.0
+    ],
+    "note": "Molten Destroyer, Molten Giant"
+   },
+   {
+    "id": "s30",
+    "pull": [
+     91273
+    ],
+    "camp": [
+     1078.0,
+     -711.0
+    ],
+    "note": "Firelord"
+   },
+   {
+    "id": "s31",
+    "pull": [
+     91280
+    ],
+    "camp": [
+     1093.0,
+     -698.0
+    ],
+    "note": "Firelord"
+   },
+   {
+    "id": "s32",
+    "pull": [
+     56844
+    ],
+    "camp": [
+     1093.0,
+     -698.0
+    ],
+    "note": "Lava Surger (patrol: held at the camp while beside a pack)"
+   },
+   {
+    "id": "s33",
+    "pull": [
+     56706,
+     56707
+    ],
+    "camp": [
+     1093.0,
+     -698.0
+    ],
+    "note": "Molten Giant"
+   },
+   {
+    "id": "s34",
+    "pull": [
+     56702,
+     56703
+    ],
+    "camp": [
+     1093.0,
+     -698.0
+    ],
+    "note": "Molten Destroyer, Molten Giant"
+   },
+   {
+    "id": "s35",
+    "pull": [
+     91283,
+     56721
+    ],
+    "camp": [
+     957.0,
+     -614.0
+    ],
+    "note": "Firelord, Lava Annihilator"
+   },
+   {
+    "id": "s36",
+    "pull": [
+     56779
+    ],
+    "camp": [
+     940.0,
+     -656.0
+    ],
+    "note": "Firelord"
+   },
+   {
+    "id": "s37",
+    "pull": [
+     91284
+    ],
+    "camp": [
+     911.0,
+     -640.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s38",
+    "pull": [
+     91281
+    ],
+    "camp": [
+     875.0,
+     -634.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s39",
+    "pull": [
+     56708,
+     56709
+    ],
+    "camp": [
+     875.0,
+     -634.0
+    ],
+    "note": "Molten Destroyer, Molten Giant"
+   },
+   {
+    "id": "s40",
+    "pull": [
+     56788
+    ],
+    "camp": [
+     900.0,
+     -601.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s41",
+    "pull": [
+     91282,
+     91285
+    ],
+    "camp": [
+     888.0,
+     -599.0
+    ],
+    "note": "Firelord, Lava Annihilator"
+   },
+   {
+    "id": "s42",
+    "pull": [
+     56710,
+     56711
+    ],
+    "camp": [
+     888.0,
+     -599.0
+    ],
+    "note": "Molten Destroyer, Molten Giant"
+   },
+   {
+    "id": "s43",
+    "pull": [
+     56734,
+     56791
+    ],
+    "camp": [
+     820.0,
+     -611.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s44",
+    "pull": [
+     56845
+    ],
+    "camp": [
+     820.0,
+     -611.0
+    ],
+    "note": "Lava Surger (patrol: held at the camp while beside a pack)"
+   },
+   {
+    "id": "s45",
+    "pull": [
+     56801
+    ],
+    "camp": [
+     815.0,
+     -593.0
+    ],
+    "note": "Firelord"
+   },
+   {
+    "id": "s46",
+    "pull": [
+     56718,
+     56719
+    ],
+    "camp": [
+     815.0,
+     -593.0
+    ],
+    "note": "Molten Destroyer, Molten Giant"
+   },
+   {
+    "id": "s47",
+    "pull": [
+     56737,
+     56738,
+     56739
+    ],
+    "planner": true,
+    "boss": "Gehennas",
+    "note": "Gehennas (boss: planner)"
+   },
+   {
+    "id": "s48",
+    "pull": [
+     56712,
+     56713
+    ],
+    "camp": [
+     815.0,
+     -593.0
+    ],
+    "note": "Molten Destroyer"
+   },
+   {
+    "id": "s49",
+    "pull": [
+     56778,
+     56780
+    ],
+    "camp": [
+     774.0,
+     -575.0
+    ],
+    "note": "Firelord, Lava Annihilator"
+   },
+   {
+    "id": "s50",
+    "pull": [
+     56700,
+     56701
+    ],
+    "camp": [
+     774.0,
+     -575.0
+    ],
+    "note": "Molten Destroyer"
+   },
+   {
+    "id": "s51",
+    "pull": [
+     56727
+    ],
+    "camp": [
+     745.0,
+     -579.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s52",
+    "pull": [
+     56609,
+     56610,
+     56616,
+     56619,
+     56620,
+     56622,
+     56626,
+     56627,
+     56628
+    ],
+    "planner": true,
+    "boss": "Garr",
+    "note": "Garr (boss: planner)"
+   },
+   {
+    "id": "s53",
+    "pull": [
+     56848
+    ],
+    "camp": [
+     712.0,
+     -553.0
+    ],
+    "note": "Lava Surger (patrol: held at the camp while beside a pack)"
+   },
+   {
+    "id": "s54",
+    "pull": [
+     91287,
+     91289,
+     91286,
+     91288
+    ],
+    "camp": [
+     686.0,
+     -714.0,
+     -209.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Elemental (pulled by its Lava Elemental - R4W19 01:42) (camp (686,-714): the generated camp is unreachable - R4W24 order1 won from here)"
+   },
+   {
+    "id": "s56",
+    "pull": [
+     91262,
+     91264,
+     91261,
+     91263
+    ],
+    "camp": [
+     712.0,
+     -553.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Elemental (pulled by its Lava Elemental - R4W19 01:42) (before Geddon: it joined his fight at +94 s R4W24 22:59 and in R4W20 05:20)"
+   },
+   {
+    "id": "s55",
+    "pull": [
+     56655
+    ],
+    "planner": true,
+    "boss": "Baron Geddon",
+    "note": "Baron Geddon (boss: planner)"
+   },
+   {
+    "id": "s57",
+    "pull": [
+     91277,
+     91279,
+     91278
+    ],
+    "camp": [
+     695.0,
+     -745.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Reaver"
+   },
+   {
+    "id": "s58",
+    "pull": [
+     91290,
+     91292,
+     91291
+    ],
+    "camp": [
+     658.0,
+     -765.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Reaver"
+   },
+   {
+    "id": "s59",
+    "pull": [
+     56722,
+     56724,
+     56723
+    ],
+    "camp": [
+     644.0,
+     -806.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Reaver"
+   },
+   {
+    "id": "s60",
+    "pull": [
+     91269,
+     91271,
+     91268,
+     91270
+    ],
+    "camp": [
+     644.0,
+     -806.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Elemental (pulled by its Lava Elemental - R4W19 01:42)"
+   },
+   {
+    "id": "s61",
+    "pull": [
+     56608
+    ],
+    "planner": true,
+    "boss": "Shazzrah",
+    "note": "Shazzrah (boss: planner)"
+   },
+   {
+    "id": "s62",
+    "pull": [
+     56735
+    ],
+    "camp": [
+     665.0,
+     -800.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s63",
+    "pull": [
+     56781,
+     56783,
+     56782
+    ],
+    "camp": [
+     680.0,
+     -820.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Reaver"
+   },
+   {
+    "id": "s64",
+    "pull": [
+     91265,
+     91267,
+     91266
+    ],
+    "camp": [
+     707.0,
+     -866.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Reaver"
+   },
+   {
+    "id": "s65",
+    "pull": [
+     56787
+    ],
+    "camp": [
+     721.0,
+     -895.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s66",
+    "pull": [
+     56793,
+     56795,
+     56792,
+     56794
+    ],
+    "camp": [
+     721.0,
+     -895.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Elemental (pulled by its Lava Elemental - R4W19 01:42)"
+   },
+   {
+    "id": "s68",
+    "pull": [
+     56785
+    ],
+    "camp": [
+     721.0,
+     -895.0
+    ],
+    "note": "Firelord (before P56729: it joined that pull at +61 s from 24 yd, R4W21 10:39)"
+   },
+   {
+    "id": "s67",
+    "pull": [
+     56730,
+     56732,
+     56729,
+     56731
+    ],
+    "camp": [
+     721.0,
+     -895.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Elemental (pulled by its Lava Elemental - R4W19 01:42)"
+   },
+   {
+    "id": "s69",
+    "pull": [
+     56790,
+     56784
+    ],
+    "camp": [
+     862.0,
+     -1075.0
+    ],
+    "note": "Firelord, Lava Annihilator"
+   },
+   {
+    "id": "s70",
+    "pull": [
+     91275
+    ],
+    "camp": [
+     852.0,
+     -1043.0
+    ],
+    "note": "Firelord"
+   },
+   {
+    "id": "s71",
+    "pull": [
+     56751,
+     56776,
+     56750,
+     56775
+    ],
+    "camp": [
+     906.0,
+     -946.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Elemental (pulled by its Lava Elemental - R4W19 01:42) (camp (906,-946): won R4W20 06:17; guard camps south of it let P56797 join, R4W24 23:44)"
+   },
+   {
+    "id": "s72",
+    "pull": [
+     56797,
+     56799,
+     56798
+    ],
+    "camp": [
+     890.0,
+     -965.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Reaver (camp (890,-965): won R4W20 06:18)"
+   },
+   {
+    "id": "s73",
+    "pull": [
+     56684,
+     56685,
+     56699
+    ],
+    "planner": true,
+    "boss": "Golemagg",
+    "note": "Golemagg (boss: planner)"
+   },
+   {
+    "id": "s74",
+    "pull": [
+     91276
+    ],
+    "camp": [
+     715.0,
+     -1121.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s75",
+    "pull": [
+     91258,
+     91260,
+     91257,
+     91259
+    ],
+    "camp": [
+     715.0,
+     -1121.0
+    ],
+    "note": "Firewalker, Flameguard, Lava Elemental (pulled by its Lava Elemental - R4W19 01:42)"
+   },
+   {
+    "id": "s76",
+    "pull": [
+     91272
+    ],
+    "camp": [
+     627.0,
+     -1083.0
+    ],
+    "note": "Lava Annihilator"
+   },
+   {
+    "id": "s77",
+    "pull": [
+     56677,
+     56678,
+     56679,
+     56681,
+     56682
+    ],
+    "planner": true,
+    "boss": "Sulfuron",
+    "note": "Sulfuron (boss: planner)"
+   }
+  ]
+ }
+}

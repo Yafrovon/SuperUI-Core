@@ -24,6 +24,7 @@
 #include "Server/Packets/Quest.h"   // shared-quest accept/decline reply packets (PLAN_20 P3)
 #include "Server/Packet.h"   // NullClientPacket — the typed empty client packet the group accept/decline handlers take
 #include "AiBotAITeamPlay.h"   // [TEAMPLAY] ResolveCombatTarget — the group focus-fire resolver
+bool SuiOnyAirStalled(Player* me, Creature* ony);   // AiBotAICombat.cpp (judge ruling 162 (b))
 #include "SuiPossess.h"      // [SUI] possessed-bot-as-boss precedence in FindPartyBoss
 #include "SuiCompanion.h"    // [COMPANION] owner binding for the boss rules + arrival tick
 #include "DBCStores.h"        // WorldSafeLocsEntry for the companion self-run wait
@@ -187,6 +188,8 @@ namespace
         bool wasAirborne = false;   // it was in the air at the last sample
         uint32 lastWipeMs = 0;      // the last threat wipe this fight
         bool shortWindow = false;   // its wipes repeat: the tanks-first window is 4 s, not up to 30 s
+        uint32 landedMs = 0, p3HeldMs = 0;   // judge ruling 126 (b): her landing, the first tank hold after it
+        bool p3Wait = false, p3OverLogged = false;
     };
     std::mutex gThreatHoldLock;
     std::unordered_map<uint64, BossThreatWatch> gBossThreat;
@@ -309,11 +312,89 @@ Player* AiBotBackupTankFor(Creature* boss)
 // open (pull, threat wipe, landing) every heal's threat lands on a taunt-immune boss before the tank's, and outside it a
 // healer at 90 % of the tank's threat is one heal from turning her (2026-11-14, Onyxia dev attempt 16: a paladin healer
 // had her at +1 s; her breath on him killed seven). Emergencies (under 40 %) are always healed.
+// [TACTICS] 2026-11-26 R4W29 Ragnaros att. 3-5: the main tank died after 15-20 s every pull (melee ~800 + Elemental Fire
+// 2.2-2.6k + 600 ticks a swing on 7.7k health), healed 0 / 6.5k in his last 8 s; only 3 of 9 healers were tank healers and
+// the rest came at 40 % - two seconds from dead. Against a gated boss three healers in five lean on the tanks and every healer
+// takes a tank under 65 %. Gated by SuiTactic::RagnarosTankHealers.
+void AiBotTankHealLean(Player* healer, float& emergencyPct, uint32& shareOfFive)
+{
+    if (!healer || !healer->IsInCombat() || !healer->GetGroup())
+        return;
+    std::list<Unit*> foes;
+    healer->GetEnemyListInRadiusAround(healer, 60.0f, foes);
+    // [TACTICS] 2026-11-26 judge ruling 2: while the Sons of Flame are up (he is under, not in this list) every healer heals the
+    // tanks first - they hold the Sons. Gated by SuiTactic::SonsOfFlamePickup.
+    for (Unit* s : foes)
+        if (s && s->IsCreature() && s->GetEntry() == 12143 && s->IsAlive() && s->IsInCombat() &&
+            SuiTactic::On(healer, SuiTactic::SonsOfFlamePickup, s))
+        {
+            emergencyPct = 65.0f;
+            shareOfFive = 5;
+            return;
+        }
+    for (Unit* u : foes)
+        if (u && u->IsCreature() && u->IsAlive() && u->IsInCombat() && static_cast<Creature*>(u)->IsWorldBoss() &&
+            SuiTactic::On(healer, SuiTactic::RagnarosTankHealers, u))
+        {
+            emergencyPct = 65.0f;
+            shareOfFive = 3;
+            return;
+        }
+}
+
+// [TACTICS] 2026-11-28 judge ruling 74 (whelps): a wave of Onyxian Whelps (several new ones within ~2 s of each other at the two
+// spawn points) runs at whoever has threat on it, and the healers' first heals in its first seconds put it on them. For 2 s from
+// each wave the healers hold heals on members above 40 % so the post tanks' shouts land first. Gated by
+// SuiTactic::WhelpWaveTanksFirst (asked about a whelp of the wave).
+static bool WhelpWaveHold(Player* healer, uint32 now)
+{
+    if (healer->GetMapId() != SuiTactic::kOnyxia)
+        return false;
+    struct Wave { std::set<uint64> seen; std::vector<uint32> fresh; uint32 checkMs = 0, holdUntilMs = 0, lastSeenMs = 0; };
+    static std::mutex lock;
+    static std::unordered_map<uint32, Wave> waves;   // map instance -> its whelp watch
+    std::lock_guard<std::mutex> guard(lock);
+    Wave& w = waves[healer->GetInstanceId()];
+    if (now - w.checkMs >= 250)
+    {
+        w.checkMs = now;
+        std::list<Creature*> whelps;
+        healer->GetCreatureListWithEntryInGrid(whelps, 11262, 120.0f);
+        if (now - w.lastSeenMs > 120000)
+        {
+            w.seen.clear();   // a new fight
+            w.fresh.clear();
+        }
+        Creature* sample = nullptr;
+        uint32 added = 0;
+        for (Creature* c : whelps)
+            if (c && c->IsAlive() && w.seen.insert(c->GetObjectGuid().GetRawValue()).second)
+            {
+                ++added;
+                sample = c;
+                w.fresh.push_back(now);
+            }
+        if (!whelps.empty())
+            w.lastSeenMs = now;
+        w.fresh.erase(std::remove_if(w.fresh.begin(), w.fresh.end(), [now](uint32 t) { return now - t > 2000; }), w.fresh.end());
+        if (added && w.fresh.size() >= 3 && sample && SuiTactic::On(healer, SuiTactic::WhelpWaveTanksFirst, sample))
+        {
+            if (now >= w.holdUntilMs)
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-HEAL] whelp wave: %u new whelps within 2 s - healers hold heals above 40 %% for 2 s",
+                    uint32(w.fresh.size()));
+            w.holdUntilMs = now + 2000;
+        }
+    }
+    return now < w.holdUntilMs;
+}
+
 bool AiBotHealerThreatHold(Player* healer)
 {
     if (!healer || !healer->IsInCombat() || !healer->GetGroup())
         return false;
     uint32 const now = WorldTimer::getMSTime();
+    if (WhelpWaveHold(healer, now))
+        return true;
     std::list<Unit*> foes;
     healer->GetEnemyListInRadiusAround(healer, 60.0f, foes);
     for (Unit* u : foes)
@@ -391,7 +472,10 @@ static bool FlooredRiserHold(Player* me)
         return false;
     if (Spell* cast = me->GetCurrentSpell(CURRENT_GENERIC_SPELL))
     {
-        Unit* t = cast->m_targets.getUnitTarget();
+        // [TACTICS-SCOPE-EXEMPT: crash fix, no behaviour change] R5W5 n2 00:38:30 SIGSEGV here: the raw unit target of a cast
+        // had despawned (Lava Spawn) - looked up by guid in this map instead
+        ObjectGuid const tg = cast->m_targets.getUnitTargetGuid();
+        Unit* t = tg.IsEmpty() ? nullptr : me->GetMap()->GetUnit(tg);
         SpellEntry const* info = cast->m_spellInfo;
         bool damage = false;
         if (info)
@@ -427,7 +511,32 @@ static bool ThreatHoldFor(Player* me, CombatBotRoles role)
     // (R4W4 Onyxia att. 2: the hold began at < 40 % but a warlock's Corruption / Curse of Agony / Immolate ticked on
     // through her landing flight - 2443 threat at touch-down, she went caster to caster and one breath hit 12. Damage
     // over time lasts 15-24 s: warlocks and hunters (Serpent Sting) hold from 46 % in the air, so theirs runs out first.)
-    float const descentPct = (me->GetClass() == CLASS_WARLOCK || me->GetClass() == CLASS_HUNTER) ? 46.0f : 40.0f;
+    // [TACTICS] 2026-11-29 judge ruling 162 (a): the 46 % start for warlocks and hunters now holds only their periodic damage (in
+    // SuiBotCastOk) - every class holds all attacks from 40 %. Gated by SuiTactic::LandingDescentHold.
+    float const descentPct = SuiTactic::On(me, SuiTactic::LandingDescentHold, foe) ? 40.0f :
+        ((me->GetClass() == CLASS_WARLOCK || me->GetClass() == CLASS_HUNTER) ? 46.0f : 40.0f);
+    // [TACTICS] 2026-11-29 judge ruling 162 (b): airborne above 40 % with under 1 % lost in 15 s - no hold on her. Gated by
+    // SuiTactic::LandingDescentHold (inside SuiOnyAirStalled).
+    if (foe->GetEntry() == 10184 && SuiOnyAirStalled(me, foe))
+    {
+        static std::mutex stallLock;
+        static std::unordered_map<uint64, uint32> stallLog;
+        uint32 const nowS = WorldTimer::getMSTime();
+        bool log = false;
+        {
+            std::lock_guard<std::mutex> guard(stallLock);
+            uint32& nxt = stallLog[me->GetObjectGuid().GetRawValue()];
+            if (nowS >= nxt)
+            {
+                nxt = nowS + 10000;
+                log = true;
+            }
+        }
+        if (log)
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-THREAT] %s: no hold on %s - airborne at %.0f %%, under 1 %% lost in 15 s (ruling 162 (b))",
+                me->GetName(), foe->GetName(), foe->GetHealthPercent());
+        return false;
+    }
     if (!tankRole && foe->IsWorldBoss() && (foe->IsFlying() || foe->IsLevitating() || foe->IsHovering()) &&
         foe->GetHealthPercent() < descentPct && SuiTactic::On(me, SuiTactic::LandingDescentHold, foe))
     {
@@ -445,6 +554,45 @@ static bool ThreatHoldFor(Player* me, CombatBotRoles role)
     Unit* holder = foe->GetVictim();
     if (!holder || !holder->IsPlayer() || !me->GetGroup()->IsMember(holder->GetObjectGuid()))
         return false;
+    // [TACTICS] 2026-11-25 R4W28 18:39 Ragnaros att. 1 44 %: 45 target swaps (24 by threat), on a tank 59 % of the fight;
+    // every attempt in the history had 15-31 threat turns. boss_ragnaros resets his threat with each Wrath of Ragnaros
+    // (every 25-30 s) and only ever takes someone in his melee reach. Whoever stands in that reach keeps under the tank
+    // (75 %), holds while he is loose on a non-tank with a tank near (the holder sheds threat), and a ranged damage
+    // dealer out of his reach never holds - he cannot take them, so the damage race goes on. Gated by
+    // SuiTactic::RagnarosMeleeThreat.
+    if (SuiTactic::On(me, SuiTactic::RagnarosMeleeThreat, foe))
+    {
+        if (tankRole || (holder == me && HoldsAsTank(me)))
+            return false;
+        if (role != ROLE_MELEE_DPS && !foe->CanReachWithMeleeAutoAttack(me))
+            return false;
+        float const mine = foe->GetThreatManager().getThreat(me);
+        float const held = foe->GetThreatManager().getThreat(holder);
+        char const* why = nullptr;
+        if (HoldsAsTank(holder) && holder != me)
+        {
+            if (mine >= held * 0.75f)
+                why = held < 1.0f ? "his threat was reset, the tank first" : "at the tank's threat";
+        }
+        else if (LivingTankNear(me, foe, 40.0f))
+        {
+            why = holder == me ? "holds him as a non-tank" : "loose on a non-tank";
+            if (holder == me)
+                DropThreatIfAble(me, foe);
+        }
+        if (!why)
+            return false;
+        uint32 const nowMs = WorldTimer::getMSTime();
+        std::lock_guard<std::mutex> guard(gThreatHoldLock);
+        uint32& next = gThreatHoldLogMs[me->GetObjectGuid().GetRawValue()];
+        if (nowMs >= next)
+        {
+            next = nowMs + 5000;
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-THREAT] %s: holds on %s (%s; mine %.0f, %s %.0f)",
+                me->GetName(), foe->GetName(), why, mine, holder->GetName(), held);
+        }
+        return true;
+    }
     // 2026-11-15 (owner law, raid tactics are contained): the rules below were built for Onyxia on 11-14 and held every MC
     // boss pull and every tank-held trash elite back (MC fell from 8/9 a night in rerun 1 to 4-6/10). Everywhere but her:
     // the rule rerun 1 cleared with - a damage dealer holds at 90 % of whoever holds the mob.
@@ -453,6 +601,11 @@ static bool ThreatHoldFor(Player* me, CombatBotRoles role)
         // [TACTICS] 2026-11-16 R3W4 MC Shazzrah 13 %: this 90 % hold ran before the damage-race check below - 141 holds
         // (0 vs 0 after each Gate), 751 raid dps, 40/40 (kills: 0 holds, 1290-1787 dps). Gated by SuiTactic::DamageRaceNoThreatHold.
         if (SuiTactic::On(me, SuiTactic::DamageRaceNoThreatHold, foe))
+            return false;
+        // [TACTICS] 2026-11-26 R4W29 Ragnaros att. 13: on the eight Sons of Flame this hold ran at 0 vs 0 (the holder a rogue or
+        // a caster the Son had just jumped) and one Son died in 40 s while they killed 23. Ragnaros emerges once all are dead:
+        // a damage race. Gated by SuiTactic::SonsOfFlameRace.
+        if (SuiTactic::On(me, SuiTactic::SonsOfFlameRace, foe))
             return false;
         if (tankRole || holder == me ||
             foe->GetThreatManager().getThreat(me) < foe->GetThreatManager().getThreat(holder) * 0.9f)
@@ -482,11 +635,28 @@ static bool ThreatHoldFor(Player* me, CombatBotRoles role)
     // 110 % that would turn her.
     if (tankRole)
     {
-        if (!boss || !holderTank || holder == me || AiBotBackupTankFor(foe) != me)
-            return false;
-        if (foe->GetThreatManager().getThreat(me) < foe->GetThreatManager().getThreat(holder) * 0.8f)
-            return false;
-        why = "backup tank, under the tank";
+        // [TACTICS] 2026-11-28 judge ruling 74 (P1, tank side): on Onyxia grounded above 65 % every tank but her holder keeps under
+        // him - only the backup held before, and an off-tank's opener took her off the main tank. The backup at 80 % of the holder,
+        // the others at 70 %, and nobody within 700 threat of the 110 % that turns her. Gated by SuiTactic::OnyxiaMainTank.
+        // judge ruling 93 (R5W5 Onyxia att. 1: 40 threat swaps in P1 against 0-2 in W2-W4, P1 about 210 s against 65-75 s):
+        // REVERTED to the W4 state - only the backup holds (the else branch); this branch is off.
+        if (false && boss && holderTank && holder != me && !(foe->IsFlying() || foe->IsLevitating() || foe->IsHovering()) &&
+            foe->GetHealthPercent() > 65.0f && SuiTactic::On(me, SuiTactic::OnyxiaMainTank, foe))
+        {
+            bool const backup = AiBotBackupTankFor(foe) == me;
+            float const tMine = foe->GetThreatManager().getThreat(me), tHeld = foe->GetThreatManager().getThreat(holder);
+            if (tMine < tHeld * (backup ? 0.8f : 0.7f) && tMine + 700.0f < tHeld * 1.1f)
+                return false;
+            why = backup ? "backup tank, under the tank (80 %, 700 under 110 %)" : "off-tank, under the tank (70 %, 700 under 110 %)";
+        }
+        else
+        {
+            if (!boss || !holderTank || holder == me || AiBotBackupTankFor(foe) != me)
+                return false;
+            if (foe->GetThreatManager().getThreat(me) < foe->GetThreatManager().getThreat(holder) * 0.8f)
+                return false;
+            why = "backup tank, under the tank";
+        }
     }
     bool wiped = false, loose = false;
     if (boss)
@@ -544,6 +714,9 @@ static bool ThreatHoldFor(Player* me, CombatBotRoles role)
                 w.shortWindow = false;
                 w.wipedAtMs = now;
                 w.tankSinceMs = 0;
+                w.landedMs = now;
+                w.p3HeldMs = 0;
+                w.p3OverLogged = false;
                 sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-THREAT] %s: landed - tanks only until one holds it 4 s with a lead",
                     foe->GetName());
             }
@@ -563,13 +736,34 @@ static bool ThreatHoldFor(Player* me, CombatBotRoles role)
                     w.looseSinceMs = now;
                 }
             }
+            // [TACTICS] 2026-11-29 judge ruling 126 (b) / ruling 49 item 2: after her landing, damage waits 3 s after a tank first
+            // holds her with threat (her landing Taunt landed, or his first hit when she came down on him); 30 s from the landing
+            // at most, like the landed window. Gated by SuiTactic::OnyxiaP3ThreatDelay.
+            w.p3Wait = false;
+            if (w.landedMs && SuiTactic::On(me, SuiTactic::OnyxiaP3ThreatDelay, foe))
+            {
+                if (!w.p3HeldMs && holderTank && foe->GetThreatManager().getThreat(holder) > 0.0f)
+                {
+                    w.p3HeldMs = std::max<uint32>(1u, now);
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-THREAT] %s: P3 threat delay - %s holds her %.1f s after the touchdown (threat %.0f); damage waits until +3 s",
+                        foe->GetName(), holder->GetName(), (now - w.landedMs) / 1000.0f, foe->GetThreatManager().getThreat(holder));
+                }
+                w.p3Wait = (!w.p3HeldMs || now - w.p3HeldMs < 3000) && now - w.landedMs < 30000;
+                if (!w.p3Wait && !w.p3OverLogged)
+                {
+                    w.p3OverLogged = true;
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-THREAT] %s: P3 threat delay over %.1f s after the touchdown (%s; on %s, threat %.0f)",
+                        foe->GetName(), (now - w.landedMs) / 1000.0f, w.p3HeldMs ? "3 s after the first tank hold" : "30 s, no tank held her",
+                        holder->GetName(), foe->GetThreatManager().getThreat(holder));
+                }
+            }
             // (held 4 s AND 1.5x the first non-tank: at 4 s alone the casters' damage over time had already passed the new
             // tank - 2026-11-14, Onyxia dev attempt 9, a warlock took her 6 s after the landing and her breath killed four)
-            if (w.wipedAtMs && (now - w.wipedAtMs >= (w.shortWindow ? 4000u : 30000u) || (w.tankSinceMs && now - w.tankSinceMs >= 4000 &&
+            if (w.wipedAtMs && !w.p3Wait && (now - w.wipedAtMs >= (w.shortWindow ? 4000u : 30000u) || (w.tankSinceMs && now - w.tankSinceMs >= 4000 &&
                     foe->GetThreatManager().getThreat(holder) >= topOther * 1.5f)))
                 w.wipedAtMs = 0;
         }
-        wiped = w.wipedAtMs != 0;
+        wiped = w.wipedAtMs != 0 || w.p3Wait;   // (p3Wait: SuiTactic::OnyxiaP3ThreatDelay, above)
         loose = !holderTank && !w.looseOn.IsEmpty() && now - w.looseSinceMs < 10000;
     }
     float const mine = foe->GetThreatManager().getThreat(me);
@@ -653,6 +847,10 @@ static void ThreatHoldResumeSwing(Player* me)
 }
 
 // While a hold has stopped this body's swing, nothing else restarts it on the same victim.
+bool AiBotOnyPreMoveHolds(Player* me, float& x, float& y, float& z, Creature*& ony);   // AiBotAICombat.cpp (judge ruling 128)
+void AiBotGuardPet(Player* me);   // AiBotAICombat.cpp (judge ruling 130 (2))
+void AiBotGuardSelf(Player* me);  // AiBotAICombat.cpp (judge ruling 151 (i)) [TACTICS-SCOPE-EXEMPT: target correctness, every raid]
+
 bool AiBotThreatHoldKeepsSwingOff(Player* me, Unit* victim)
 {
     if (!me || !victim || me->GetVictim() != victim)
@@ -2992,6 +3190,13 @@ void AiBotAI::UpdateAI(uint32 const diff)
         }
     }
 
+    // (judge ruling 130 (2): in a raid the pet is passive on follow outside a fight and never on an idle creature - AiBotGuardPet)
+    if (!m_possessed)
+    {
+        AiBotGuardPet(me);
+        AiBotGuardSelf(me);   // (judge ruling 151 (i): never on an idle creature)
+    }
+
     // [TACTICS] Nobody stands in fire on the ground.
     if (AvoidGroundHazard())
         return;
@@ -3049,8 +3254,48 @@ void AiBotAI::UpdateAI(uint32 const diff)
 
     // [AUTOPILOT] The leader's drive (pick, walk out, pull, run back) runs ahead of the combat
     // handling below: a pull is in combat from the moment the pack notices the leader.
-    if (SuiAutopilot::IsLeader(me) && SuiAutopilot::TickLeader(this))
-        return;
+    // [TACTICS] 2026-11-29 judge ruling 128 (2): an active breath pre-move holds the leader like everyone else - his autopilot tick
+    // still runs (the fight record), but a move it issues off the pre-move spot is replaced by the walk back to it. Gated by
+    // SuiTactic::OnyxiaBreathPreMove.
+    if (SuiAutopilot::IsLeader(me))
+    {
+        float hx = 0.0f, hy = 0.0f, hz = 0.0f;
+        Creature* holdOny = nullptr;
+        bool const preHold = me->GetMapId() == SuiTactic::kOnyxia && AiBotOnyPreMoveHolds(me, hx, hy, hz, holdOny) &&
+            SuiTactic::On(me, SuiTactic::OnyxiaBreathPreMove, holdOny);
+        bool const handled = SuiAutopilot::TickLeader(this);
+        if (preHold && me->IsAlive())
+        {
+            MotionMaster* mm = me->GetMotionMaster();
+            MovementGeneratorType const mt = mm->GetCurrentMovementGeneratorType();
+            float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+            bool const off = mt == CHASE_MOTION_TYPE || mt == FOLLOW_MOTION_TYPE ||
+                (mt == POINT_MOTION_TYPE && me->IsMoving() && mm->GetDestination(dx, dy, dz) &&
+                 (dx - hx) * (dx - hx) + (dy - hy) * (dy - hy) > 9.0f);
+            if (off)
+            {
+                static std::mutex logLock;
+                static std::unordered_map<uint64, uint32> logNext;
+                uint32 const nowMs = WorldTimer::getMSTime();
+                bool log = false;
+                {
+                    std::lock_guard<std::mutex> guard(logLock);
+                    uint32& nxt = logNext[me->GetObjectGuid().GetRawValue()];
+                    if (nowMs >= nxt)
+                    {
+                        nxt = nowMs + 5000;
+                        log = true;
+                    }
+                }
+                if (log)
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[BREATH-PREMOVE] %s (leader): the autopilot tick's move (motion %u%s) is replaced by the hold at (%.1f, %.1f)",
+                        me->GetName(), uint32(mt), handled ? ", tick handled" : "", hx, hy);
+                mm->MovePoint(0, hx, hy, hz, MOVE_PATHFINDING | MOVE_RUN_MODE);
+            }
+        }
+        if (handled)
+            return;
+    }
 
     // [OVERPULL] Peak melee attackers this combat — stamped on the DEATH event above.
     if (me->IsInCombat())

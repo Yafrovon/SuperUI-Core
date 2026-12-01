@@ -80,8 +80,31 @@
 #include "ObjectMgr.h"
 #include "SpellMgr.h"
 #include "Spell.h"
+uint32 SuiLavaSpawnAgeMs(Unit const* u);   // AiBotAISpecCombat.cpp (judge ruling 153 A)
+float SuiSpawnDealerDps(Unit const* spawn, uint32 dealers);   // AiBotAISpecCombat.cpp (judge ruling 159 (3))
+bool AiBotTargetEngaged(Player* me, Unit* target);   // AiBotAICombat.cpp (judge ruling 151 (i))
 
 Player* AiBotBackupTankFor(Creature* boss);   // AiBotAIMain.cpp
+
+// (SuiTactic::SonsOfFlamePickup) Son of Flame -> (the tank that claimed it, last refresh ms); see SonOfFlameClaim
+static std::mutex gSonClaimLock;
+static std::map<ObjectGuid, std::pair<ObjectGuid, uint32>> gSonClaims;
+// The living tank holding a fresh claim on this Son (PeelToTank walks its caster to that tank), or null.
+Player* AiBotSonClaimant(Unit* son)
+{
+    if (!son)
+        return nullptr;
+    ObjectGuid tankGuid;
+    {
+        std::lock_guard<std::mutex> guard(gSonClaimLock);
+        auto it = gSonClaims.find(son->GetObjectGuid());
+        if (it == gSonClaims.end() || WorldTimer::getMSTime() - it->second.second >= 3000)
+            return nullptr;
+        tankGuid = it->second.first;
+    }
+    Player* tank = son->GetMap() ? son->GetMap()->GetPlayer(tankGuid) : nullptr;
+    return tank && tank->IsAlive() ? tank : nullptr;
+}
 
 namespace
 {
@@ -185,6 +208,17 @@ private:
                     if (postTank)
                         return nullptr;   // nothing at my post: wait there
                 }
+        // [TACTICS] 2026-11-26 judge ruling 2 (R4W29 Ragnaros, 12 pulls): in the submerge the eight Sons of Flame spent 2075 s on
+        // non-tanks and 210 s on tanks - each copies his threat list, flat after every Wrath of Ragnaros, plus 90 % on a random
+        // member - and Son melee made 212 of the phase's ~310 kills. While he is under, every tank claims the nearest free Son
+        // at the spawn (not after it hits someone) and holds it; banished Sons are the warlocks'. Gated by
+        // SuiTactic::SonsOfFlamePickup.
+        if (bot.GetCombatActiveRole() == ROLE_TANK && me->GetMapId() == SuiTactic::kMoltenCore)
+            if (Unit* son = SonOfFlameClaim(bot, me))
+            {
+                TraceFocus(me, son, "son of flame claim");
+                return son;
+            }
         // [TACTICS] A tank's first duty is the group's safety, not the anchor's target.
         if (bot.GetCombatActiveRole() == ROLE_TANK)
             if (Unit* duty = TankDuty(bot, me))
@@ -727,6 +761,10 @@ private:
                 if (!mob->IsCreature() || !mob->IsAlive() || !mob->IsInCombat() || !static_cast<Creature*>(mob)->IsWorldBoss() ||
                     mob->HasBreakableByDamageCrowdControlAura() || !bot.IsValidAssistTarget(mob) || !me->IsWithinDistInMap(mob, 40.0f))
                     continue;
+                // [TACTICS] 2026-11-27 R5W2 Onyxia att. 1 (judge ruling 39): this takeover pulled her off the main tank at +6 s; she
+                // turned and her breath and tail killed three rogues at +16/17 s. Never on Onyxia. Gated by SuiTactic::OnyxiaMainTank.
+                if (SuiTactic::On(me, SuiTactic::OnyxiaMainTank, static_cast<Creature*>(mob)))
+                    continue;
                 Unit* v = mob->GetVictim();
                 Player* vp = v ? v->ToPlayer() : nullptr;
                 if (!vp || vp == me || !group->IsMember(vp->GetObjectGuid()) || !bot.IsSpecAoETankHolder(vp) ||
@@ -806,6 +844,58 @@ private:
         }
         cache.emplace(c->GetEntry(), rank);
         return rank;
+    }
+
+    // (SuiTactic::SonsOfFlamePickup, see the call) one claim per Son, refreshed by its tank every focus pass
+    static Unit* SonOfFlameClaim(AiBotAI& bot, Player* me)
+    {
+        Creature* rag = me->FindNearestCreature(11502, 150.0f, true);
+        if (!rag || !rag->HasAura(21859))   // Submerge effect: only while he is under
+            return nullptr;
+        std::list<Unit*> foes;
+        me->GetEnemyListInRadiusAround(me, 100.0f, foes);
+        std::vector<Unit*> sons;
+        for (Unit* u : foes)
+            if (u && u->IsCreature() && u->GetEntry() == 12143 && u->IsAlive() && u->IsInCombat() &&
+                !u->HasUnitState(UNIT_STATE_ISOLATED))
+                sons.push_back(u);
+        if (sons.empty() || !SuiTactic::On(me, SuiTactic::SonsOfFlamePickup, sons.front()))
+            return nullptr;
+        auto& claims = gSonClaims;   // son -> (tank, last refresh ms)
+        std::lock_guard<std::mutex> guard(gSonClaimLock);
+        uint32 const now = WorldTimer::getMSTime();
+        Unit* mine = nullptr;
+        for (Unit* s : sons)
+        {
+            auto it = claims.find(s->GetObjectGuid());
+            if (it != claims.end() && it->second.first == me->GetObjectGuid())
+                mine = s;
+        }
+        if (!mine)
+        {
+            float bestD = 1e9f;
+            for (Unit* s : sons)
+            {
+                auto it = claims.find(s->GetObjectGuid());
+                if (it != claims.end() && it->second.first != me->GetObjectGuid() && now - it->second.second < 3000)
+                    continue;   // another tank holds that claim
+                Unit* v = s->GetVictim();
+                Player* vp = v ? v->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+                // a Son already on another tank is that tank's (its claim may have lapsed while it chased)
+                float const d = me->GetDistance(s) + (vp && vp != me && bot.IsSpecAoETankHolder(vp) ? 60.0f : 0.0f);
+                if (d < bestD)
+                {
+                    bestD = d;
+                    mine = s;
+                }
+            }
+            if (mine)
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-SONS] %s: claims Son of Flame guid %u (%.0f yd, on %s)", me->GetName(),
+                    mine->GetGUIDLow(), me->GetDistance(mine), mine->GetVictim() ? mine->GetVictim()->GetName() : "nobody");
+        }
+        if (mine)
+            claims[mine->GetObjectGuid()] = { me->GetObjectGuid(), now };
+        return mine;
     }
 
     Unit* KillPriority(AiBotAI& bot, Player* me)
@@ -919,6 +1009,10 @@ private:
             for (Unit* mob : far)
                 if (mob->IsCreature() && mob->IsAlive() && mob->IsInCombat() && bot.IsValidAssistTarget(mob) &&
                     std::find(nearby.begin(), nearby.end(), mob) == nearby.end() &&
+                    // [TACTICS] 2026-11-29 judge ruling 171 follow-up: the far summoner must be engaged with the raid (151 (i)) - a
+                    // linked Firelord in combat at its home 78-85 yd off was picked and the owner's pet opened it (W8 n1 14:01:47).
+                    // Gated by SuiTactic::SpawnerFirstForRanged.
+                    AiBotTargetEngaged(me, mob) &&
                     SuiTactic::On(me, SuiTactic::SpawnerFirstForRanged, mob))
                 {
                     nearby.push_back(mob);
@@ -1075,17 +1169,189 @@ private:
                 auto byGuid = [](Unit* x, Unit* y) { return x->GetGUIDLow() < y->GetGUIDLow(); };
                 std::sort(up.begin(), up.end(), byGuid);
                 std::sort(low.begin(), low.end(), byGuid);
+                // [TACTICS-SCOPE-EXEMPT: diagnostic log only] judge ruling 110 drill (R5W5 night 2, P56634): each bot's view of the pack
+                // while any of it lies down - standing / up / floor / down with hp, distance and sight - once per 2 s per bot
+                // (a downed hound is no valid assist target and never enters `standing`: count the pack's downed kin from the pool)
+                std::vector<Unit*> downKin;
+                for (Unit* m : riserPool)
+                    if (m->IsCreature() && m->IsAlive() && m->IsInCombat() && risers.count(m->GetEntry()) &&
+                        (m->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_DEAD) || m->GetStandState() == UNIT_STAND_STATE_DEAD))
+                        downKin.push_back(m);
+                if (!downKin.empty())
+                {
+                    static std::map<uint32, uint32> lastView;
+                    uint32 const nowView = WorldTimer::getMSTime();
+                    if (nowView - lastView[me->GetGUIDLow()] > 2000)
+                    {
+                        lastView[me->GetGUIDLow()] = nowView;
+                        std::string view;
+                        for (Unit* s2 : standing)
+                        {
+                            bool const down = s2->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_DEAD) || s2->GetStandState() == UNIT_STAND_STATE_DEAD;
+                            char cell[64];
+                            snprintf(cell, sizeof(cell), " %u:%s%.0f%%:%.0fyd%s", s2->GetGUIDLow(),
+                                down ? "DOWN:" : s2->GetHealthPercent() > floorPct ? "up:" : "floor:", s2->GetHealthPercent(),
+                                me->GetDistance(s2), me->IsWithinLOSInMap(s2) ? "" : ":nosight");
+                            view += cell;
+                        }
+                        for (Unit* d : downKin)
+                        {
+                            char cell[48];
+                            snprintf(cell, sizeof(cell), " %u:DOWN:%.0fyd", d->GetGUIDLow(), me->GetDistance(d));
+                            view += cell;
+                        }
+                        Unit* v = me->GetVictim();
+                        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RISER-VIEW] %s (%s): standing %u, up %u, floor %u |%s | on %u",
+                            me->GetName(), bot.IsSpecAoETankHolder(me) ? "tank" : "dps/heal", uint32(standing.size()), uint32(up.size()),
+                            uint32(low.size()), view.c_str(), v ? v->GetGUIDLow() : 0);
+                    }
+                }
                 // [TACTICS] 2026-11-17 R3W11/R3W12 MC Core Hounds: each bot's share reshuffled at every fall (low.size()
                 // changed), ~60 target switches went out in 3 s and the last two at 5-6 % outlived the window - the pack
                 // rose 27 times in one 595 s fight. In the burst a bot stays on its own low one until it falls, then all go
                 // to the lowest left: each dies at once, well inside the window. Gated by SuiTactic::RiserBurstFocus.
                 if (up.empty() && !low.empty() && SuiTactic::On(me, SuiTactic::RiserBurstFocus, low.front()))
                 {
+                    // [TACTICS] 2026-11-28 judge ruling 118 (R5W6 night 2, P56629 fight 3, 23:15:33): in window 1 hound 56632 lay at
+                    // 7-8 % 45-73 yd off, out of sight of most bots, with nobody on it while 13+ bots stayed on 56633 ("stay on your own
+                    // low one") - the window failed. In the burst every floored hound nobody is on gets the 2-3 nearest damage dealers
+                    // with sight within 40 yd, ahead of staying on their own; a bot leaves its hound only while 2 or more stay on it.
+                    // With no sight from anyone the nearest ranged one (70 yd) takes it and the sight walk closes it to the first spot
+                    // in sight (AiBotAICombat, <= 30 yd). One shared plan per hound: the first bot to see it uncovered makes it, the
+                    // others read it, so every bot runs the same choice. Gated by SuiTactic::RiserBurstCoverage.
+                    if (SuiTactic::On(me, SuiTactic::RiserBurstCoverage, low.front()))
+                    {
+                        struct CoverPlan { std::vector<ObjectGuid> bots; uint32 madeMs; uint32 instance; };
+                        static std::map<ObjectGuid, CoverPlan> coverPlans;
+                        static std::mutex coverLock;
+                        std::lock_guard<std::mutex> coverGuard(coverLock);
+                        uint32 const nowCover = WorldTimer::getMSTime();
+                        uint32 const inst = me->GetInstanceId();
+                        auto lying = [](Unit const* u)
+                        { return u->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_DEAD) || u->GetStandState() == UNIT_STAND_STATE_DEAD; };
+                        auto onHound = [&](Unit const* h)
+                        {
+                            uint32 n = 0;
+                            for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+                                if (Player* o = itr->getSource())
+                                    if (o->IsAlive() && o->IsInMap(me) && o->GetVictim() == h)
+                                        ++n;
+                            return n;
+                        };
+                        // a plan ends when its hound lies down, dies, rises above the floor or is 12 s old - and after 3 s with
+                        // still nobody on it (its bots were busy elsewhere), so it is made again
+                        for (auto it = coverPlans.begin(); it != coverPlans.end();)
+                        {
+                            if (it->second.instance != inst)
+                            {
+                                it = nowCover - it->second.madeMs > 60000 ? coverPlans.erase(it) : std::next(it);
+                                continue;
+                            }
+                            Creature* h = me->GetMap()->GetCreature(it->first);
+                            uint32 const age = nowCover - it->second.madeMs;
+                            bool const live = h && h->IsAlive() && h->IsInCombat() && !lying(h) && h->GetHealthPercent() <= floorPct &&
+                                age < 12000 && !(age > 3000 && onHound(h) == 0);
+                            it = live ? std::next(it) : coverPlans.erase(it);
+                        }
+                        std::map<Unit*, uint32> onCount;
+                        for (Unit* h : low)
+                            onCount[h] = onHound(h);
+                        std::set<ObjectGuid> planned;
+                        for (auto const& kv : coverPlans)
+                            if (kv.second.instance == inst)
+                                planned.insert(kv.second.bots.begin(), kv.second.bots.end());
+                        for (Unit* h : low)   // guid order: every bot plans the hounds in the same order
+                        {
+                            if (coverPlans.count(h->GetObjectGuid()) || onCount[h] > 0)
+                                continue;
+                            struct Cand { Player* p; float d; bool sight; };
+                            std::vector<Cand> cands;
+                            for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+                            {
+                                Player* o = itr->getSource();
+                                if (!o || !o->IsAlive() || !o->IsInMap(me) || planned.count(o->GetObjectGuid()))
+                                    continue;
+                                AiBotAI const* oai = dynamic_cast<AiBotAI const*>(o->AI());
+                                if (!oai || (oai->GetCombatActiveRole() != ROLE_MELEE_DPS && oai->GetCombatActiveRole() != ROLE_RANGE_DPS))
+                                    continue;
+                                float const d = o->GetDistance(h);
+                                bool const sight = d <= 40.0f && o->IsWithinLOSInMap(h);
+                                if (sight || (oai->GetCombatActiveRole() == ROLE_RANGE_DPS && d <= 70.0f))
+                                    cands.push_back({ o, d, sight });
+                            }
+                            std::sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& b)
+                                { return a.sight != b.sight ? a.sight : a.d != b.d ? a.d < b.d : a.p->GetGUIDLow() < b.p->GetGUIDLow(); });
+                            bool const anySight = !cands.empty() && cands.front().sight;
+                            CoverPlan plan{ {}, nowCover, inst };
+                            for (Cand const& c : cands)
+                            {
+                                if (plan.bots.size() >= (anySight ? 3u : 1u) || c.sight != anySight)
+                                    break;
+                                Unit* ov = c.p->GetVictim();
+                                auto src = ov ? onCount.find(ov) : onCount.end();
+                                if (src != onCount.end())
+                                {
+                                    if (src->second < 3)
+                                        continue;   // its own hound would keep fewer than 2
+                                    --src->second;
+                                }
+                                ++onCount[h];
+                                plan.bots.push_back(c.p->GetObjectGuid());
+                                planned.insert(c.p->GetObjectGuid());
+                                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RISER] coverage: %u %.0f%% <- %s dist %.0f (was on %u)%s",
+                                    h->GetGUIDLow(), h->GetHealthPercent(), c.p->GetName(), c.d, ov ? ov->GetGUIDLow() : 0,
+                                    c.sight ? "" : " - no sight within 40 yd from anyone: walks to its sight edge");
+                            }
+                            if (!plan.bots.empty())
+                                coverPlans[h->GetObjectGuid()] = plan;
+                            else
+                            {
+                                static std::map<ObjectGuid, uint32> noneLogged;
+                                if (nowCover - noneLogged[h->GetObjectGuid()] > 2000)
+                                {
+                                    noneLogged[h->GetObjectGuid()] = nowCover;
+                                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[RISER] coverage: %u %.0f%% uncovered, no free bot (%u candidates)",
+                                        h->GetGUIDLow(), h->GetHealthPercent(), uint32(cands.size()));
+                                }
+                            }
+                        }
+                        for (auto const& kv : coverPlans)
+                        {
+                            if (kv.second.instance != inst ||
+                                std::find(kv.second.bots.begin(), kv.second.bots.end(), me->GetObjectGuid()) == kv.second.bots.end())
+                                continue;
+                            auto mine = std::find_if(low.begin(), low.end(), [&](Unit* u) { return u->GetObjectGuid() == kv.first; });
+                            if (mine == low.end())
+                                continue;
+                            // (a ranged one without sight: the sight walk in AiBotAICombat runs on a refused cast - mark it refused)
+                            if (bot.GetCombatActiveRole() == ROLE_RANGE_DPS && !me->IsWithinLOSInMap(*mine))
+                            {
+                                bot.m_losRefusedGuid = kv.first;
+                                bot.m_losRefusedMs = nowCover;
+                            }
+                            return *mine;
+                        }
+                    }
                     Unit* current = me->GetVictim();
-                    if (current && std::find(low.begin(), low.end(), current) != low.end())
-                        return current;
-                    return *std::min_element(low.begin(), low.end(), [](Unit* x, Unit* y)
+                    Unit* pick = current && std::find(low.begin(), low.end(), current) != low.end() ? current :
+                        *std::min_element(low.begin(), low.end(), [](Unit* x, Unit* y)
                         { return x->GetHealth() != y->GetHealth() ? x->GetHealth() < y->GetHealth() : x->GetGUIDLow() < y->GetGUIDLow(); });
+                    // [TACTICS-SCOPE-EXEMPT: diagnostic log only] judge ruling 16 (2026-11-27): who is on the LAST standing
+                    // hound of a burst (R5W0 P56629: 4 down in 6 s, the 5th at ~3 % never finished), once per 3 s per bot
+                    // (judge ruling 17) every bot once a second while any of the pack is down: its target, HP, distance, sight
+                    if (low.size() < standing.size() || !downKin.empty())
+                    {
+                        static std::map<uint32, uint32> lastLog;
+                        uint32 const nowLog = WorldTimer::getMSTime();
+                        if (nowLog - lastLog[me->GetGUIDLow()] > 1000)
+                        {
+                            lastLog[me->GetGUIDLow()] = nowLog;
+                            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-RISER] %s: burst target guid %u (%.0f %%, %.0f yd%s)%s",
+                                me->GetName(), pick->GetGUIDLow(), pick->GetHealthPercent(), me->GetDistance(pick),
+                                me->IsWithinLOSInMap(pick) ? "" : ", NO SIGHT", low.size() == 1 ? " - the last standing" : "");
+                        }
+                    }
+                    return pick;
                 }
                 if (up.empty())
                     return low.empty() ? nullptr : low[me->GetGUIDLow() % low.size()];   // the burst: each its share
@@ -1214,8 +1480,14 @@ private:
                 }
             }
             // (the validity test refuses anything under crowd control - the released sheep is woken on purpose)
+            // [TACTICS] 2026-11-25 R4W25 01:41: the learned rebounder list had picked up Firelords, Annihilators, Majordomo,
+            // Ragnaros and more (healed at resets, not by themselves) and this skip left them out of every bot's kill order -
+            // the ranged killed Lava Spawns while both Firelords summoned more (4 pair wipes in 4 nights). In MC and Onyxia
+            // only Core Ragers (11672) count as rebounders. Gated by SuiTactic::RebounderAllowlist.
+            bool const rebounder = AiBotAI::IsKnownRebounder(mob->GetEntry()) &&
+                !(mob->GetEntry() != 11672 && SuiTactic::On(me, SuiTactic::RebounderAllowlist, mob));
             if ((mob != release && !bot.IsValidAssistTarget(mob)) || (mob == release && !mob->IsAlive()) ||
-                (AiBotAI::IsKnownRebounder(mob->GetEntry()) && !AiBotAI::IsKnownMultiplier(mob->GetEntry())))
+                (rebounder && !AiBotAI::IsKnownMultiplier(mob->GetEntry())))
                 continue;
             // A melee damage dealer leaves a small add standing in a grounded cone boss's front or tail to the ranged: it
             // ran in after the whelp, stepped out of her front, ran back in - and her breath and tail took it there
@@ -1267,13 +1539,34 @@ private:
                 if (AiBotAI* vai = dynamic_cast<AiBotAI*>(victimPlayer->AI()))
                     if (vai->GetCombatActiveRole() != ROLE_TANK && rank > 1)
                         rank = 1;
+            // [TACTICS] 2026-11-26 judge ruling 2: the Sons held by the tanks standing at Ragnaros die last, the outer ones first -
+            // when the last free Son dies he emerges at once, and his tanks are then already on his spot. Gated by
+            // SuiTactic::SonsOfFlamePickup.
+            if (mob->GetEntry() == 12143 && victimPlayer && bot.IsSpecAoETankHolder(victimPlayer) &&
+                SuiTactic::On(me, SuiTactic::SonsOfFlamePickup, mob))
+                if (Creature* rag = me->FindNearestCreature(11502, 150.0f, true))
+                    if (rag->GetDistance(victimPlayer) < rag->GetCombatReach() + 6.0f && rank < 250)
+                        ++rank;
             // Multipliers: everyone on the same one - the oldest (lowest guid, nearest its split)
             // unless another is already half down.
             if (rank == 0 && best && bestRank == 0)
             {
-                bool const mobLow = mob->GetHealthPercent() < 50.0f, bestLow = bestHealth < 50.0f;
-                if (mobLow != bestLow ? !mobLow : mob->GetGUIDLow() > best->GetGUIDLow())
-                    continue;
+                // [TACTICS] 2026-11-29 judge ruling 153 (A): a Lava Spawn Splits at 10 s and despawns - the oldest is the one whose
+                // damage is lost next. The youngest is taken (the most time to kill it), unless one is half down and has 3 s left.
+                // Gated by SuiTactic::SpawnYoungestFirst.
+                if (mob->GetEntry() == 12265 && best->GetEntry() == 12265 && SuiTactic::On(me, SuiTactic::SpawnYoungestFirst, mob))
+                {
+                    uint32 const ma = SuiLavaSpawnAgeMs(mob), ba = SuiLavaSpawnAgeMs(best);
+                    bool const mobFinish = mob->GetHealthPercent() < 50.0f && ma < 7000, bestFinish = bestHealth < 50.0f && ba < 7000;
+                    if (mobFinish != bestFinish ? !mobFinish : ma >= ba)
+                        continue;
+                }
+                else
+                {
+                    bool const mobLow = mob->GetHealthPercent() < 50.0f, bestLow = bestHealth < 50.0f;
+                    if (mobLow != bestLow ? !mobLow : mob->GetGUIDLow() > best->GetGUIDLow())
+                        continue;
+                }
             }
             // Health compared in tenths: four of a kind near full that heal and regenerate flip the
             // lowest every tick, and the whole raid switched with it (2026-11-07, Majordomo: thirty
@@ -1285,6 +1578,32 @@ private:
             best = mob;
             bestRank = rank;
             bestHealth = mob->GetHealthPercent();
+        }
+        // [TACTICS-SCOPE-EXEMPT: diagnostic log only, no behaviour] 2026-11-25 R4W25 02:43-02:51: the ranged chose Lava Spawns
+        // 150+ times and a fighting Firelord once - why the Firelord lost, once per 10 s per bot.
+        if (bot.GetCombatActiveRole() == ROLE_RANGE_DPS && best && best->GetEntry() == 12265)
+        {
+            static std::map<uint64, uint32> diagMs;
+            uint32 const nowMs = WorldTimer::getMSTime();
+            uint32& nextDiag = diagMs[me->GetObjectGuid().GetRawValue()];
+            if (nowMs >= nextDiag)
+            {
+                std::list<Unit*> fl;
+                MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck flCheck(me, me, 80.0f);
+                MaNGOS::UnitListSearcher<MaNGOS::AnyUnfriendlyUnitInObjectRangeCheck> flSearcher(fl, flCheck);
+                Cell::VisitAllObjects(me, flSearcher, 80.0f);
+                for (Unit* u : fl)
+                    if (u->IsCreature() && u->IsAlive() && u->IsInCombat() && (u->GetEntry() == 11668 || u->GetEntry() == 11665))
+                    {
+                        nextDiag = nowMs + 10000;
+                        bool const inList = std::find(nearby.begin(), nearby.end(), u) != nearby.end();
+                        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-FIRELORD] %s: picked Lava Spawn over %s (entry %u, %.0f yd, %.0f %%): in list %u, valid %u, rebounder %u, spawnerFirst %u, rank %u, LOS %u",
+                            me->GetName(), u->GetName(), u->GetEntry(), me->GetDistance(u), u->GetHealthPercent(), uint32(inList),
+                            uint32(bot.IsValidAssistTarget(u)), uint32(AiBotAI::IsKnownRebounder(u->GetEntry())), spawnerFirst,
+                            uint32(rankOf(u)), uint32(me->IsWithinLOSInMap(u)));
+                        break;
+                    }
+            }
         }
         // [TACTICS] 2026-11-20 R4W4 MC 15:21 (P56777) + 15:44 (P56720): both Firelords dead, then the Lava Spawns ran away -
         // 2933 "focus -> Lava Spawn (kill order)" switches and 4 spawns killed in one fight, 366 up. The multiplier rule ("the
@@ -1302,7 +1621,12 @@ private:
                 chosen = shared[group->GetId()];
             }
             Unit* cur = chosen.IsEmpty() ? nullptr : me->GetMap()->GetUnit(chosen);
-            bool const curGood = cur && cur->IsAlive() && cur->IsInCombat() && cur->GetEntry() == best->GetEntry();
+            bool curGood = cur && cur->IsAlive() && cur->IsInCombat() && cur->GetEntry() == best->GetEntry();
+            // (judge ruling 153 (A): a shared spawn 9 s old and above 30 % Splits before it dies - the raid moves to a younger one.
+            // Gated by SuiTactic::SpawnYoungestFirst.)
+            if (curGood && cur->GetEntry() == 12265 && SuiTactic::On(me, SuiTactic::SpawnYoungestFirst, cur) &&
+                SuiLavaSpawnAgeMs(cur) >= 9000 && cur->GetHealthPercent() > 30.0f)
+                curGood = false;
             if (curGood && cur != best && me->GetDistance(cur) <= 60.0f && bot.IsValidAssistTarget(cur))
                 best = cur;
             else if (!curGood)
@@ -1313,6 +1637,199 @@ private:
                 }
                 sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-SPAWN] %s: the raid's %s target is now guid %u (%.0f %%, %.0f yd from me)",
                     me->GetName(), best->GetName(), best->GetGUIDLow(), best->GetHealthPercent(), me->GetDistance(best));
+            }
+        }
+        // [TACTICS] 2026-11-28 judge ruling 76 fix 2 (R5W3 13:30 / R5W4 17:14 s43: Lava Spawns ran to +317 / +100 and pulled a Molten
+        // Giant pair): at most 3 damage dealers per Lava Spawn - a 4th takes a Firelord in the fight; a spawn > 25 yd from the leader
+        // is not chased while a Firelord stands. Gated by SuiTactic::LavaSpawnSpread.
+        if (best && best->GetEntry() == 12265 && bot.GetCombatActiveRole() != ROLE_TANK &&
+            bot.GetCombatActiveRole() != ROLE_HEALER && SuiTactic::On(me, SuiTactic::LavaSpawnSpread, best))
+        {
+            uint32 onIt = 0;
+            Player* leaderP = nullptr;
+            for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+                if (Player* m = itr->getSource())
+                {
+                    if (m != me && m->IsAlive() && m->GetVictim() == best)
+                        if (AiBotAI* mai = dynamic_cast<AiBotAI*>(m->AI()))
+                            if (mai->GetCombatActiveRole() != ROLE_TANK && mai->GetCombatActiveRole() != ROLE_HEALER)
+                                ++onIt;
+                    if (group->IsLeader(m->GetObjectGuid()))
+                        leaderP = m;
+                }
+            bool far = leaderP && best->GetDistance(leaderP) > 25.0f;
+            bool full = onIt >= 3;
+            // [TACTICS] 2026-11-29 judge rulings 153/154 (A), replacing 76.2's cap of 3: a spawn takes dealers until the projected kill
+            // (its health at ~400 dps a dealer) comes in under its time to Split less 1 s; a spawn with under 1.5 s left is left to the
+            // AoE; the rest go on a Firelord. The ranged kill spawns past 25 yd, the melee stay on the elites. Fight 3: 2 of 260 died.
+            // Gated by SuiTactic::SpawnYoungestFirst.
+            if (SuiTactic::On(me, SuiTactic::SpawnYoungestFirst, best))
+            {
+                static float const kSpawnDealerDps = 400.0f;
+                uint32 const ageMs = SuiLavaSpawnAgeMs(best);
+                float const left = (10000.0f - float(ageMs)) / 1000.0f - 1.0f;
+                uint32 const need = left > 0.5f ? uint32(std::ceil(float(best->GetHealth()) / (kSpawnDealerDps * left))) : 0;
+                full = left <= 0.5f || onIt >= need;
+                if (bot.GetCombatActiveRole() == ROLE_RANGE_DPS)
+                    far = false;
+                static std::mutex killLogLock;
+                static std::unordered_map<uint64, uint32> killLog;
+                uint32 const nowK = WorldTimer::getMSTime();
+                bool log = false;
+                {
+                    std::lock_guard<std::mutex> guard(killLogLock);
+                    uint32& nxt = killLog[me->GetObjectGuid().GetRawValue()];
+                    if (nowK >= nxt)
+                    {
+                        nxt = nowK + 5000;
+                        log = true;
+                    }
+                }
+                if (log)
+                    sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[SPAWN-KILL] %s: Lava Spawn guid %u %.1f s old, %u hp, %u dealers on it, %u needed - %s (ruling 154 A)",
+                        me->GetName(), best->GetGUIDLow(), float(ageMs) / 1000.0f, best->GetHealth(), onIt, need,
+                        left <= 0.5f ? "left to the AoE" : full ? "full, I take the Firelord" : far ? "too far" : "I take it");
+            }
+            if (full || far)
+            {
+                Unit* lord = nullptr;
+                for (Unit* mob : nearby)
+                    if (mob->IsCreature() && mob->GetEntry() == 11668 && mob->IsAlive() && mob->IsInCombat() && bot.IsValidAssistTarget(mob) &&
+                        (!lord || me->GetDistance(mob) < me->GetDistance(lord)))
+                        lord = mob;
+                if (lord)
+                {
+                    static std::unordered_map<uint64, uint32> sSpreadLog;
+                    uint32& last = sSpreadLog[me->GetObjectGuid().GetRawValue()];
+                    uint32 const nowMs = WorldTimer::getMSTime();
+                    if (nowMs - last >= 10000)
+                    {
+                        last = nowMs;
+                        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-SPAWN] %s: %s - Lava Spawn guid %u has %u damage dealers%s, I take the Firelord (ruling 76)",
+                            me->GetName(), onIt >= 3 ? "spread" : "no chase", best->GetGUIDLow(), onIt, far ? " and is > 25 yd from the leader" : "");
+                    }
+                    best = lord;
+                }
+                // [TACTICS] 2026-11-29 judge ruling 154 (A) gap (W7 n2 fight 19: Firelord 91283 dead at +68 s, then the full dealers stayed
+                // on the raid's spawn - 10/1/1/0 - and the others split for 2+ min): with no Firelord to take, the rest take the
+                // next-youngest spawn that is not yet full by the same projected-kill rule. Gated by SuiTactic::SpawnYoungestFirst.
+                else if (full && !far && SuiTactic::On(me, SuiTactic::SpawnYoungestFirst, best))
+                {
+                    Unit* next = nullptr;
+                    uint32 nextAge = 0xFFFFFFFF;
+                    for (Unit* mob : nearby)
+                    {
+                        if (mob == best || !mob->IsCreature() || mob->GetEntry() != 12265 || !mob->IsAlive() || !mob->IsInCombat() ||
+                            !bot.IsValidAssistTarget(mob))
+                            continue;
+                        uint32 const age = SuiLavaSpawnAgeMs(mob);
+                        float const left = (10000.0f - float(age)) / 1000.0f - 1.0f;
+                        if (left <= 0.5f)
+                            continue;   // left to the AoE
+                        uint32 const need = uint32(std::ceil(float(mob->GetHealth()) / (400.0f * left)));
+                        uint32 on = 0;
+                        for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+                            if (Player* m = itr->getSource())
+                                if (m != me && m->IsAlive() && m->GetVictim() == mob)
+                                    if (AiBotAI* mai = dynamic_cast<AiBotAI*>(m->AI()))
+                                        if (mai->GetCombatActiveRole() != ROLE_TANK && mai->GetCombatActiveRole() != ROLE_HEALER)
+                                            ++on;
+                        if (on >= need)
+                            continue;
+                        if (age < nextAge)
+                        {
+                            nextAge = age;
+                            next = mob;
+                        }
+                    }
+                    if (next)
+                    {
+                        static std::unordered_map<uint64, uint32> sNextLog;
+                        uint32& last = sNextLog[me->GetObjectGuid().GetRawValue()];
+                        uint32 const nowMs = WorldTimer::getMSTime();
+                        if (nowMs - last >= 5000)
+                        {
+                            last = nowMs;
+                            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[SPAWN-KILL] %s: Lava Spawn guid %u is full and no Firelord stands - I take the next-youngest, guid %u (%.1f s old) (ruling 154 A)",
+                                me->GetName(), best->GetGUIDLow(), next->GetGUIDLow(), float(nextAge) / 1000.0f);
+                        }
+                        best = next;
+                    }
+                }
+            }
+        }
+        // [TACTICS] 2026-11-29 judge ruling 159 (3), amending A: spawns at birth. While a Firelord lives (in combat, within 40 yd), a Lava
+        // Spawn under 10 s old takes dealers until its projected kill - its health over the measured dps per dealer (SuiSpawnDealerDps)
+        // times the dealers - is under 6 s, the youngest first; every other damage dealer stays on the Firelord (ranged and melee alike).
+        // With no Firelord standing, A's rules above decide. Gated by SuiTactic::SpawnYoungestFirst.
+        if (best && (best->GetEntry() == 11668 || best->GetEntry() == 12265) && bot.GetCombatActiveRole() != ROLE_TANK &&
+            bot.GetCombatActiveRole() != ROLE_HEALER && SuiTactic::On(me, SuiTactic::SpawnYoungestFirst, best))
+        {
+            Unit* lord = nullptr;
+            for (Unit* mob : nearby)
+                if (mob->IsCreature() && mob->GetEntry() == 11668 && mob->IsAlive() && mob->IsInCombat() && me->GetDistance(mob) <= 40.0f &&
+                    bot.IsValidAssistTarget(mob) && (!lord || me->GetDistance(mob) < me->GetDistance(lord)))
+                    lord = mob;
+            if (lord)
+            {
+                std::vector<std::pair<uint32, Unit*>> young;
+                for (Unit* mob : nearby)
+                    if (mob->IsCreature() && mob->GetEntry() == 12265 && mob->IsAlive() && mob->IsInCombat() && me->GetDistance(mob) <= 40.0f &&
+                        bot.IsValidAssistTarget(mob))
+                    {
+                        uint32 const age = SuiLavaSpawnAgeMs(mob);
+                        if (age < 10000)
+                            young.emplace_back(age, mob);
+                    }
+                std::sort(young.begin(), young.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+                Unit* pick = nullptr;
+                uint32 pickOn = 0, pickNeed = 0, pickAge = 0;
+                float pickDps = 0.0f;
+                for (auto const& yg : young)
+                {
+                    Unit* sp = yg.second;
+                    uint32 on = 0;
+                    for (GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+                        if (Player* m = itr->getSource())
+                            if (m != me && m->IsAlive() && m->GetVictim() == sp)
+                                if (AiBotAI* mai = dynamic_cast<AiBotAI*>(m->AI()))
+                                    if (mai->GetCombatActiveRole() != ROLE_TANK && mai->GetCombatActiveRole() != ROLE_HEALER)
+                                        ++on;
+                    float const dps = SuiSpawnDealerDps(sp, on + (me->GetVictim() == sp ? 1u : 0u));
+                    uint32 const need = uint32(std::ceil(float(sp->GetHealth()) / (dps * 6.0f)));
+                    if (on < need)
+                    {
+                        pick = sp;
+                        pickOn = on;
+                        pickNeed = need;
+                        pickAge = yg.first;
+                        pickDps = dps;
+                        break;
+                    }
+                }
+                best = pick ? pick : lord;
+                if (pick)
+                {
+                    static std::mutex birthLock;
+                    static std::unordered_map<uint64, uint32> birthLog;   // spawn -> next log ms
+                    uint32 const nowB = WorldTimer::getMSTime();
+                    bool log = false;
+                    {
+                        std::lock_guard<std::mutex> guard(birthLock);
+                        uint32& nxt = birthLog[pick->GetObjectGuid().GetRawValue()];
+                        if (nowB >= nxt)
+                        {
+                            nxt = nowB + 2000;
+                            log = true;
+                        }
+                        if (birthLog.size() > 1000)
+                            birthLog.clear();
+                    }
+                    if (log)
+                        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[SPAWN-BIRTH] %s: Lava Spawn guid %u %.1f s old, %u hp, %u dealers on it, %u needed for a 6 s kill at %.0f dps each - I take it; Firelord %u at %.0f %% (ruling 159)",
+                            me->GetName(), pick->GetGUIDLow(), float(pickAge) / 1000.0f, pick->GetHealth(), pickOn, pickNeed, pickDps,
+                            static_cast<Creature*>(lord)->GetDBTableGUIDLow(), lord->GetHealthPercent());
+                }
             }
         }
         // A melee held off everything in its 45 yd goes to a tanked add above half further out (the tanks

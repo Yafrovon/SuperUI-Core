@@ -195,6 +195,13 @@ namespace
             : (subclass == ITEM_SUBCLASS_WEAPON_BOW || subclass == ITEM_SUBCLASS_WEAPON_CROSSBOW) ? policy.arrows : 0;
         if (!fallback) return;
         uint32 current = bot->GetUInt32Value(PLAYER_AMMO_ID);
+        // [TACTICS-SCOPE-EXEMPT: supply correctness, no tactic] 2026-11-27 R5W1: a gun with arrows in the ammo slot (the
+        // leader's Howitzer, every ranged pull "no ammo") - ammunition that does not fit the weapon counts as none.
+        if (current)
+            if (ItemPrototype const* cur = sObjectMgr.GetItemPrototype(current))
+                if (cur->Class != ITEM_CLASS_PROJECTILE ||
+                    cur->SubClass != (subclass == ITEM_SUBCLASS_WEAPON_GUN ? uint32(ITEM_SUBCLASS_BULLET) : uint32(ITEM_SUBCLASS_ARROW)))
+                    current = 0;
         // Keep the ammunition the body already uses; only a body with none gets the policy default.
         uint32 entry = current ? current : fallback;
         int32 granted = TopUp(bot, Want{ entry, policy.ammoCount }, receipt);
