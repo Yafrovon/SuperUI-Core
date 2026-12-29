@@ -134,6 +134,9 @@ bool AiBotAI::UseMount()
     uint32 spellId = GetMountSpellId();
     if (!spellId)
         return false;   // cb:fold hot per-update detail
+    // [NORMAL-RULES] Nobody rides what they do not own. (Mounts bought as items: still to be built, first at level 40.)
+    if (NormalRules() && !me->HasSpell(spellId))
+        return false;   // cb:fold hot per-update detail
 
     if (me->CastSpell(me, spellId, false) == SPELL_CAST_OK)
     {   // cb:fold hot per-update detail
@@ -146,6 +149,9 @@ bool AiBotAI::UseMount()
 
 bool AiBotAI::DrinkAndEat()
 {
+    if (NormalRules())
+        return NormalRest();
+
     if (m_isBuffing)
         return false;   // cb:fold hot per-update detail
 
@@ -221,6 +227,8 @@ static bool IsBanishedUnit(Unit const* u)
 
 bool AiBotAI::IsValidAssistTarget(Unit* pTarget) const
 {
+    if (pTarget && NormalRules() && NormalFriendUses(pTarget))      // a companion is taming it
+        return false;
     // [TACTICS] A banished enemy takes nothing; attacking it only breaks nothing and wastes time.
     if (pTarget && IsBanishedUnit(pTarget))
         return false;
@@ -404,6 +412,18 @@ bool AiBotAI::HandleCombatStalemate()
         // ── Hard escape: repeated flees haven't broken it → teleport out ──
         // (Bot is stranded on a tile the navmesh can't path off of — the water-spawn /
         // off-mesh strand. Even the flee no_path's, so only a teleport ignores the mesh.)
+        if (m_stalemateDisengages >= AIBOT_STALEMATE_MAX_DISENGAGES && NormalRules())
+        {   // cb:fold hot per-update detail
+            // [NORMAL-RULES] No jump: step back onto walkable ground if that is the trouble, and tell the brain.
+            CB_HIT(me->GetGUIDLow(), "cpp-normal: stalemate, no jump, brain told");
+            m_stalemateDisengages = 0;
+            TryRemeshStep("stalemate");
+            char stale[160];
+            snprintf(stale, sizeof(stale), "dest_x=%.1f|dest_y=%.1f|dest_z=%.1f|reason=combat_stalemate",
+                m_currentTask.x, m_currentTask.y, m_currentTask.z);
+            BridgeSendEvent("MOVE_FAILED", stale, m_currentTask.commandCbt);
+            return true;
+        }
         if (m_stalemateDisengages >= AIBOT_STALEMATE_MAX_DISENGAGES)
         {   // cb:fold hot per-update detail
             CB_HIT(me->GetGUIDLow(), "cpp-combat: stalemate flee failed, hard teleport escape");
@@ -467,7 +487,9 @@ bool AiBotAI::HandleCombatStalemate()
                          "|dest_y=" + std::to_string(m_currentTask.y) +
                          "|dest_z=" + std::to_string(m_currentTask.z) +
                          "|reason=combat_stalemate";
-        BridgeSendEvent("MOVE_FAILED", ev.c_str());
+        if (NormalRules() && m_normal.shutInMs && WorldTimer::getMSTimeDiff(m_normal.shutInMs, WorldTimer::getMSTime()) < 120000u)
+            ev = ev.substr(0, ev.find("|reason=")) + "|reason=no_path|start_isolated=1";
+        BridgeSendEvent("MOVE_FAILED", ev.c_str(), NormalRules() ? m_currentTask.commandCbt : 0);
         return true;
     }
 
@@ -500,6 +522,26 @@ bool AiBotAI::HandleCombatStalemate()
         me->GetName(), m_stalemateNudges, AIBOT_STALEMATE_MAX_NUDGES, stuckGuidLow, nx, ny);
 
     StopMoving();
+    if (NormalRules())
+    {
+        PathInfo own(me);
+        own.calculate(nx, ny, nz);
+        Creature* const stuck = me->GetMap()->GetCreature(m_stalemateVictim);
+        int const out = (own.getPathType() & PATHFIND_NOPATH) && stuck ? NormalPocket(stuck->GetPositionX(), stuck->GetPositionY(), stuck->GetPositionZ()) : -2;
+        if (out == -1)
+        {
+            // Rock on all sides: no more hopping about, the report says what is the matter.
+            m_normal.shutInMs = WorldTimer::getMSTime();
+            BridgeSendEvent("WORLD_FOOTING", "phase=shut_in");
+            m_stalemateNudges = AIBOT_STALEMATE_MAX_NUDGES;
+        }
+        if (out >= 0)
+        {
+            CB_HIT(me->GetGUIDLow(), "cpp-normal: stalemate off the ground, stepping back onto it");
+            m_stalemateHoldMs = AIBOT_STALEMATE_NUDGE_HOLD_MS;
+            return true;
+        }
+    }
     MovePointRun(AIBOT_POINT_STALEMATE_NUDGE, nx, ny, nz);
     m_stalemateHoldMs = AIBOT_STALEMATE_NUDGE_HOLD_MS;
     return true;
@@ -573,6 +615,10 @@ bool AiBotAI::OverpullGuard(Unit* target) const
     // Neutral TARGET: attacking it doesn't proximity-aggro the field (no cascade), so the cluster
     // depth is irrelevant — it's always safe to pull. Only a reaction-hostile target risks the
     // bum-rush. (As with CountNearbyHostiles, same-faction social-assist is the lone residue, deferred.)
+    // [NORMAL-RULES] Before the question of hostility: a neutral boar four levels above kills just the same (FAULTS 39).
+    if (NormalRules() && !me->GetMap()->IsDungeon())
+        return NormalTooMuch(target);
+
     if (!me->IsHostileTo(target))
         return false;   // cb:fold hot per-update detail
 
@@ -598,6 +644,23 @@ bool AiBotAI::HandleOverpullRetreat()
     {   // cb:fold hot per-update detail
         m_overpullFleeHoldMs = 0;
         m_overpullFlees = 0;
+        return false;
+    }
+
+    // [NORMAL-RULES] Who hops away with two on their heels is hit in the back, does not hit back and wakes the next ones: of the
+    // first evening's 32 retreats 13 ended in death and in 12 more enemies joined (FAULTS 27). Stand and fight; the line stays
+    // in the log so that the same cases can be counted (overpull_stat.py).
+    if (NormalRules() && !me->GetMap()->IsDungeon())
+    {
+        uint32 const most = me->GetGroup() ? AIBOT_OVERPULL_GROUP : SoloOverpullCap();
+        uint32 const now = WorldTimer::getMSTime();
+        m_overpullFleeHoldMs = 0;
+        if (me->GetAttackers().size() > most && WorldTimer::getMSTimeDiff(m_normal.outnumberedMs, now) > 4000u)
+        {
+            m_normal.outnumberedMs = now;
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-OVERPULL] %s: %u attackers > cap %u (%s) - stands, health %.0f", me->GetName(),
+                unsigned(me->GetAttackers().size()), most, me->GetGroup() ? "group" : "solo", me->GetHealthPercent());
+        }
         return false;
     }
  
@@ -1253,6 +1316,8 @@ bool AiBotAI::AttackStart(Unit* pVictim)
         CB_HIT(me->GetGUIDLow(), "cpp-combat: attack start refused, manual primary");
         return false;
     }
+    if (m_normal.draw.phase || m_normal.retreat.phase)     // [NORMAL-RULES] the tank is drawing them to the party: no blow before the camp; nor on the run
+        return false;
     // [TACTICS-SCOPE-EXEMPT: target correctness, every raid] judge ruling 151 (i): never a swing opened on an idle creature
     if (!m_possessed && !m_suiOrderedAttackPass && !AiBotTargetEngaged(me, pVictim))
     {
@@ -1394,6 +1459,25 @@ bool AiBotAI::CheckForUnreachableTarget()
 
                 if (pTarget->IsCreature() && !me->IsMoving())
                 {   // cb:fold hot per-update detail
+                    // [NORMAL-RULES] Whoever can still shoot it does so; anyone else lets it go for a while.
+                    if (NormalRules())
+                    {
+                        uint8 const cls = me->GetClass();
+                        if ((cls == CLASS_HUNTER || cls == CLASS_MAGE || cls == CLASS_PRIEST || cls == CLASS_WARLOCK) &&
+                            me->IsWithinDist(pTarget, 30.0f) && me->IsWithinLOSInMap(pTarget))
+                            return false;   // cb:fold hot per-update detail
+                        if (!me->IsInCombat())
+                        {
+                            CB_HITV(me->GetGUIDLow(), "cpp-normal: no complete way to the target, approaching on foot", pTarget->GetEntry());
+                            NormalApproach(pTarget);
+                            return true;
+                        }
+                        CB_HITV(me->GetGUIDLow(), "cpp-normal: unreachable target dropped", pTarget->GetEntry());
+                        m_combatIgnore[pTarget->GetGUIDLow()] = 15000;
+                        me->AttackStop(false);
+                        StopMoving();
+                        return true;
+                    }
                     CB_HIT(me->GetGUIDLow(), "cpp-combat: unreachable target, teleporting onto mob");
                     // Cheating to prevent getting stuck because of bad mmaps.
                     // [GROUND] Teleport onto the mob, grounded. A ground-spawned mob is a
@@ -9339,6 +9423,7 @@ bool AiBotAI::MaintainRangedSpacing()
                         pulseKeepOut = pr + me->GetObjectBoundingRadius() + 1.5f;
                         tankFoe = a;
                     }
+        if (NormalDraws(tank)) return false;     // [NORMAL-RULES] it brings them to the camp: wait there
         bool const inReach = me->IsWithinDistInMap(tank, pulseKeepOut > 0.0f ? 38.0f : HealerBandBoss(me) ? 36.0f : 28.0f) &&
             // (36 yd beside a gated boss: SuiTactic::RagnarosRangedBand, see HealerBandBoss)
             me->IsWithinLOSInMap(tank);
@@ -9519,6 +9604,8 @@ bool AiBotAI::MaintainRangedSpacing()
             uint32(cands.size()), pulseKeepOut);
         return false;
     }
+    // [NORMAL-RULES] It is on somebody else and strikes nobody around itself: stay and cast.
+    if (NormalRules() && me->GetGroup() && closest->GetVictim() && closest->GetVictim() != me && closestDist > NormalReach(closest)) return false;
     // A cast in progress is kept unless the hostile is close enough for point-blank area
     // damage to reach (2026-09-24: healers chain-casting beside a Molten Giant never moved
     // and died to its 10 yd Smash).
@@ -9624,6 +9711,8 @@ bool AiBotAI::MaintainRangedSpacing()
                 sightOf->GetDistance(x, y, z) > 33.0f))))
             continue;
         if (InHazard(idleNear, x, y) || !Walkable(me, x, y, z))
+            continue;
+        if (NormalRules() && NormalBurns(x, y, z))     // [NORMAL-RULES] not into the lava
             continue;
         if (reachBoss && BossReachDeficit(me, reachBoss, x, y) > 0.0f)
             continue;   // (SuiTactic::RagnarosRangedOutOfReach)

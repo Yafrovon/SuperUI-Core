@@ -43,6 +43,7 @@
 #define MANGOS_AIBOTAI_H
 
 #include "CombatBotBaseAI.h"
+#include "SuiWorldRecovery.h"
 #include "SuiTacticScope.h"   // [TACTICS LAW] raid tactics are scoped to their raid/boss/pack
 #include "Timer.h"
 #include "Log.h"
@@ -642,6 +643,109 @@ public:
     bool AttackStart(Unit* pVictim);
     Unit* SelectAttackTarget(Unit* pExcept = nullptr) const;
     bool DrinkAndEat();
+    // [NORMAL-RULES] A character the brain plays in the open world lives by a player's rules (SuiNormalRules.inl).
+    bool NormalRules() const;
+    void NormalRunEvent(char const* data);
+    bool NormalGhostLeg(float x, float y, float z, float stopAt, bool exact = false);
+    bool NormalStepThrough(AreaTriggerEntry const* door, uint32 target);
+    bool NormalGhostDoor(uint32 target);
+    void NormalDoorTick();
+    static Unit* NormalLastSleeper(Player* me, std::list<Unit*> const& nearby);
+    void NormalWake();
+    bool NormalBurns(float x, float y, float z) const;
+    int NormalGate(Vector3& goal);
+    int NormalShip(Vector3& goal);
+    bool NormalSail(Vector3 const& dest);
+    bool NormalRideShip();
+    void NormalShipEvent(char const* phase);
+    bool NormalPlunges(PointsArray const& way) const;
+    bool NormalDrawBegin(Creature* prey);
+    bool NormalDrawTick();
+    bool NormalHideTick();
+    bool NormalRetreat();
+    bool NormalAwaitGiver(char const* json, uint32 entry);
+    void NormalGiverTick();
+    void NormalStepDone(char const* phase, char const* more = "");
+    void NormalStepBegin(Vector3 const& goal, float yards);
+    void NormalStepTick();
+    bool NormalSpiritHealer();
+    void NormalDeathTick();
+    bool NormalRest();
+    void NormalResupply();
+    bool NormalLoadAmmo();
+    void NormalPet();
+    bool NormalTame();
+    static Unit* NormalTamed(Player* p);
+    bool NormalPetFood(ItemPrototype const* p) const;
+    bool NormalFeed(Pet* pet);
+    bool NormalLoot();
+    void NormalTakeBody(Creature* body);
+    bool NormalLift(float x, float y, float z);
+    bool NormalLiftStill(float x, float y, float z);
+    bool NormalRoad(Vector3 const& dest, Vector3& station);
+    bool NormalRideLift();
+    void NormalLiftEvent(char const* phase);
+    float NormalStrength(bool several = false) const;
+    float NormalPullWeight(Unit const* target) const;
+    bool NormalTooMuch(Unit const* target) const;
+    void NormalFightNote();
+    float NormalArmGain(ItemPrototype const* p) const;
+    uint32 NormalArmWish();
+    bool NormalBuyArms(Creature* seller);
+    bool NormalWatchRoad();
+    bool NormalHelpFriend();
+    bool NormalPreyTooStrong(bool held);
+    float NormalWayWeight(Unit const* target) const;
+    bool NormalConvoy();
+    void NormalFightEnd(bool lost);
+    bool NormalHops(Vector3 const& here, std::function<bool(Vector3 const&)> const& goal, unsigned asks, PointsArray& walk,
+        std::function<bool(Vector3 const&)> const& near = nullptr, float drop = 6.f);
+    void NormalHearth();
+    void NormalExplore();
+    bool NormalBreath();
+    bool NormalWet(PointsArray const& way) const;
+    bool NormalSurface(PointsArray& way, bool quiet = false);
+    void NormalUse(int quest, int item, int entry, bool call = false);
+    Item* NormalItemFor(uint32 spell);
+    bool NormalFriendUses(Unit const* target) const;
+    bool NormalUseTick();
+    void NormalOpen(int quest, int entry);
+    bool NormalOpenTick();
+    void NormalCast(Creature* target, uint32 spell);
+    void NormalCastTick();
+    bool NormalUsedOn(Creature const* c);
+    void NormalUseEnd(char const* event, char const* why);
+    bool NormalHearthTick();
+    void NormalFootsteps();
+    int NormalPocket(float x, float y, float z);
+    bool NormalSwim(float x, float y);
+    bool NormalWade(float x, float y, float z);
+    uint32 m_normalWadeMs = 0;
+    bool NormalWayOut(float x, float y, float z, bool isolated);
+    void NormalApproach(Unit* target);
+    bool NormalApproachTick();
+    void NormalFiller();
+    bool NormalGuard();
+    bool NormalRunner();
+    bool NormalKit();
+    bool NormalPotion();
+    bool NormalStepClear(Unit* held);
+    Unit* NormalLoose(Unit* mine);
+    Unit* NormalWeakest(Player const* tank) const;
+    bool NormalCrowd() const;
+    bool NormalSaves() const;
+    bool NormalDraws(Player* tank) const;
+    bool NormalTankOpens(Player const* tank);
+    uint32 m_normalTankBusyMs = 0, m_normalNoWayTold = 0;
+    float NormalReach(Unit const* foe) const;
+    void NormalStateFields(uint32& need, std::string& home, uint32& lesson);
+    // The base class hands these out for nothing. Under normal rules they come from trainers, quests and merchants.
+    uint32 LearnBotClassQuestSpells() { return NormalRules() ? 0u : CombatBotBaseAI::LearnBotClassQuestSpells(); }
+    void LearnTrainerAndItemSpells() { if (!NormalRules()) CombatBotBaseAI::LearnTrainerAndItemSpells(); }
+    uint32 LearnArmorProficiencies() { return NormalRules() ? 0u : CombatBotBaseAI::LearnArmorProficiencies(); }
+    void AddAllSpellReagents() { if (!NormalRules()) CombatBotBaseAI::AddAllSpellReagents(); }
+    void AddHunterAmmo();
+    void SummonPetIfNeeded() { if (NormalRules()) NormalPet(); else CombatBotBaseAI::SummonPetIfNeeded(); }
     bool UseMount();
     uint32 GetMountSpellId() const;
     float GetMaxAggroDistanceForMap() const;
@@ -1098,6 +1202,71 @@ public:
     ShortTimeTracker m_rotationSubTick;   // [ROTATION] 250ms in-combat slate cadence (see AIBOT_ROTATION_SUBTICK_MS)
     bool m_reportedArmsWeaponMismatch = false;
     bool m_wasDead = false;
+    struct NormalState
+    {
+        uint32 deadSinceMs = 0, bestMs = 0, probe = 0, moves = 0, stuck = 0, reclaimSinceMs = 0;
+        float  best = 0.f;
+        bool   healer = false, saidWait = false, saidRun = false, saidPartner = false, useCall = false;
+        uint32 lastRiseMs = 0, quickDeaths = 0, doorMs = 0, doorLostMs = 0, leads = 0, longMs = 0, looseMs = 0, tameMs = 0, feedMs = 0;
+        struct { uint32 entry = 0, since = 0, tick = 0; uint64 cbt = 0; bool asked = false, seen = false; std::string json; } giver;     // SuiNormalUse.inl
+        struct { uint32 id = 0, at = 0, map = 0, tries = 0; Vector3 dest; } gate;      // SuiNormalGate.inl
+        struct Opening { uint32 quest = 0, entry = 0, since = 0, walk = 0, step = 0, last = 0, tries = 0, items = 0; uint64 cbt = 0; ObjectGuid guid; } open;   // SuiNormalOpen.inl
+        struct { bool on = false; uint32 to = 0, since = 0; uint64 cbt = 0; } door;   // map 0 is a place too: the Eastern Kingdoms                                          // SuiNormalDungeon.inl
+        struct { uint32 phase = 0, since = 0; uint64 cbt = 0; float left = 0.f; Vector3 next; std::string more; uint32 prey = 0; std::map<uint32, uint32> skip; } step;
+        struct { uint32 phase = 0, prey = 0, since = 0, legMs = 0, tries = 0; Vector3 camp; } draw;      // the pull: 1 there, 2 back, 3 awaits them
+        struct { uint32 since = 0, lookMs = 0, restMs = 0, legMs = 0; ObjectGuid guid; Vector3 spot; } hide;      // SuiNormalHide.inl
+        std::vector<Vector3> crumbs;                                                                              // our own way in a dungeon
+        struct { uint32 phase = 0, since = 0, askedMs = 0; size_t at = 0; float health = 0.f, speed = 0.f; bool spent = false; Vector3 from; PointsArray way; } retreat;      // SuiNormalRetreat.inl
+        uint32 foodSpell = 0, drinkSpell = 0, sitSinceMs = 0, usedMs = 0, shopMs = 0, petMs = 0, dryMs = 0;
+        uint32 hearth = 0, hearthTicks = 0;
+        uint32 need = 0, fieldsMs = 0;
+        std::string home;
+        uint32 lootSinceMs = 0;
+        ObjectGuid lootGuid;
+        std::vector<std::pair<ObjectGuid, uint32>> loot;
+        std::vector<Vector3> trail;
+        uint32 trailMap = 0;
+        SuiWorldRecovery::PocketWalk pocketWalk;
+        uint32 pocketClock = 0, pocketTicks = 0, hopMs = 0, hopSteps = 0, lesson = 0, outnumberedMs = 0, fightMs = 0, fightNoteMs = 0, hopLogMs = 0, watchMs = 0, watchHoldMs = 0, watchPassMs = 0, shutInMs = 0, wish = 0, wishMs = 0, wishMoney = 0, wishLevel = 0, armsMs = 0, helpMs = 0, helpSaidMs = 0, convoyMs = 0, convoyHoldMs = 0, convoyPassMs = 0, barred = 0, barredMs = 0;
+        uint32 useItem = 0, useQuest = 0, useEntry = 0, useTries = 0, useSince = 0, useWalkMs = 0, exploreMs = 0, exploredQuest = 0,
+            breathMs = 0, breathUsed = 0, surfacing = 0;
+        uint64 useCbt = 0, castCbt = 0;
+        uint32 clearMs = 0, castNear = 0, castWant = 0;
+        std::map<uint32, uint32> usedOn;
+        mutable uint32 judgedFor = 0;
+        bool closing = false, castHere = false;
+        uint32 castSpell = 0, castEntry = 0, castGuid = 0, castMs = 0, castTime = 0;
+        ObjectGuid useTarget;
+        PointsArray leg;   // the road we are walking, for NormalWatchRoad
+        float fightHealth = 0.f, fightMana = 0.f, fightJudged = 0.f, fightWeight = 0.f, tollSpent = 0.f, tollWeight = 0.f, barredX = 0.f, barredY = 0.f;
+        mutable float judged = 0.f;
+        mutable uint32 refusedMs = 0, seenMs = 0;
+        struct Seen { Vector3 at; float reach, weight; uint32 guid, kind; };
+        mutable std::vector<Seen> seen;
+        mutable std::map<uint32, uint32> heavy;   // guid -> when we found it too much
+        uint32 fightMost = 0;
+        std::string fightFirst;
+        std::map<uint32, uint32> lostTo;   // creature entry -> our level when it beat us
+        std::string fightWith;
+        // SuiNormalLift.inl. phase: 1 to the landing, 2 stepping on, 3 aboard, 4 stepping off
+        struct { unsigned phase = 0; ObjectGuid go; uint32 entry = 0, since = 0, noneAt = 0, toldAt = 0, wayAt = 0, legs = 0; float floor = 0.f; Vector3 in, off, low, high, dest; } lift;
+        struct { unsigned phase = 0, in = 0, out = 0; uint32 entry = 0, since = 0, noneAt = 0, toldAt = 0; Vector3 dest, pier, deck, offDeck, offPier; } ship;
+        // SuiNormalRoad.inl: the long road we are on, shared with whoever set out near us
+        struct { std::shared_ptr<std::vector<Vector3>> points; Vector3 dest; uint32 map = 0, at = 0, noneAt = 0, stuck = 0, islandAt = 0; float noWay = 0.f; size_t last = 0; } road;
+        bool risky = false;   // this walk was ordered knowing that the road is dangerous
+        float stuckX = 0.f, stuckY = 0.f;
+        uint32 stuckAt = 0, stuckSince = 0, stuckFails = 0;
+        ObjectGuid approach;
+        uint32 approachSince = 0;
+        void ClearDeath()
+        {
+            deadSinceMs = bestMs = probe = moves = stuck = reclaimSinceMs = 0;
+            best = 0.f;
+            healer = saidWait = saidRun = saidPartner = false;
+            loot.clear();
+            lootSinceMs = 0;
+        }
+    } m_normal;
     uint32 m_lastCombatMs = 0;        // last in-combat tick; anchors the OOC form-drop grace
     bool m_loggedFirstUpdate = false;
     bool m_freshSpawn = false;

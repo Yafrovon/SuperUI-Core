@@ -234,6 +234,8 @@ CombatBotRoles AiBotAI::GetCombatActiveRole() const
     if (SuiCommanderRaid::Owns(me)) return GetRole(); // temporary encounter role
     if (m_offTank && me->IsInCombat())
         return ROLE_TANK;   // an off-tank on duty (UpdateOffTankDuty)
+    if (m_normal.leads && m_normal.leads == me->GetInstanceId() && NormalRules())
+        return ROLE_TANK;   // leads a party of leveling characters through this dungeon
     return GetCombatSpecTab() <= 2 ? botEntry->activeRole : GetRole();
 }
 
@@ -684,7 +686,7 @@ Unit* AiBotAI::PlaybookReleaseTarget(Player* me, bool* noFreeTank)
             break;
         }
     if (!boss)
-        return nullptr;
+        return NormalLastSleeper(me, nearby);      // [NORMAL-RULES] a party without a boss
     // The adds are counted round the boss, the same for every member: from a caster's own 60 yd an awake
     // add out of reach looked dead, and a hunter shot a sheep "released" at 2 s (2026-11-07, Majordomo).
     nearby.clear();
@@ -1733,19 +1735,24 @@ bool AiBotAI::UpdateSpecCombatAI()
     if (TrySpawnClumpAoE())
         return true;   // judge rulings 149/153 (B), gated inside by SuiTactic::SpawnClumpAoE
 
+    bool acted = true;
+    if (NormalRules() && (NormalGuard() || NormalRunner()))
+        return true;
     switch (me->GetClass())
     {
-        case CLASS_WARRIOR: UpdateSpecCombatWarrior(spec); break;   // cb:fold hot per-update detail
+        case CLASS_WARRIOR: acted = UpdateSpecCombatWarrior(spec); break;   // cb:fold hot per-update detail
         case CLASS_PALADIN: UpdateSpecCombatPaladin(spec); break;   // cb:fold hot per-update detail
         case CLASS_HUNTER:  UpdateSpecCombatHunter(spec); break;   // cb:fold hot per-update detail
         case CLASS_ROGUE:   UpdateSpecCombatRogue(spec); break;   // cb:fold hot per-update detail
-        case CLASS_PRIEST:  UpdateSpecCombatPriest(spec); break;   // cb:fold hot per-update detail
-        case CLASS_SHAMAN:  UpdateSpecCombatShaman(spec); break;   // cb:fold hot per-update detail
-        case CLASS_MAGE:    UpdateSpecCombatMage(spec); break;   // cb:fold hot per-update detail
-        case CLASS_WARLOCK: UpdateSpecCombatWarlock(spec); break;   // cb:fold hot per-update detail
-        case CLASS_DRUID:   UpdateSpecCombatDruid(spec); break;   // cb:fold hot per-update detail
+        case CLASS_PRIEST:  acted = UpdateSpecCombatPriest(spec); break;   // cb:fold hot per-update detail
+        case CLASS_SHAMAN:  acted = UpdateSpecCombatShaman(spec); break;   // cb:fold hot per-update detail
+        case CLASS_MAGE:    acted = UpdateSpecCombatMage(spec); break;   // cb:fold hot per-update detail
+        case CLASS_WARLOCK: acted = UpdateSpecCombatWarlock(spec); break;   // cb:fold hot per-update detail
+        case CLASS_DRUID:   acted = UpdateSpecCombatDruid(spec); break;   // cb:fold hot per-update detail
         default: return false;   // cb:fold hot per-update detail
     }
+    if (!acted && NormalRules())
+        if (!NormalKit()) NormalFiller();
     return true;
 }
 
@@ -2969,8 +2976,8 @@ bool AiBotAI::UpdateSpecCombatShaman(uint8 spec)
             if (Unit* friendUnit = SelectDispelTarget(m_spells.shaman.pCureDisease))   // cb:fold rotation rung, outcome probed at cast
                 if (TrySpecSpell(friendUnit, m_spells.shaman.pCureDisease)) return true;   // cb:fold rotation rung, outcome probed at cast
         if (victim && TrySpecInterrupt(victim, {8042})) return true;   // cb:fold rotation rung, outcome probed at cast
-        if (SummonShamanTotems(allowFireTotem)) return true;   // cb:fold rotation rung, outcome probed at cast
-        if (victim && me->GetPowerPercent(POWER_MANA) > 70.0f && TrySpecSpell(victim, m_spells.shaman.pLightningBolt)) return true;   // cb:fold rotation rung, outcome probed at cast
+        if (SummonShamanTotems(allowFireTotem && !NormalSaves())) return true;   // cb:fold rotation rung, outcome probed at cast
+        if (victim && me->GetPowerPercent(POWER_MANA) > (NormalSaves() ? 92.0f : 70.0f) && !NormalCrowd() && TrySpecSpell(victim, m_spells.shaman.pLightningBolt)) return true;   // cb:fold rotation rung, outcome probed at cast
         return false;
     }
 
@@ -3650,7 +3657,8 @@ bool AiBotAI::TrySpecPolymorphSpareElite()
         // (cast straight: the spell gate refuses a target already wearing the aura)
         // 12 s ahead: a 10 s spell reflection on it would otherwise outlast the window
         bool const reflects = mine->HasAuraType(SPELL_AURA_REFLECT_SPELLS) || mine->HasAuraType(SPELL_AURA_REFLECT_SPELLS_SCHOOL);
-        if (left >= 0 && left < 12000 && !reflects && mine != PlaybookReleaseTarget(me) &&
+        // [NORMAL-RULES] Twenty seconds of sleep at this level: renewed at twelve, the mage cast little else (15 of 15, Dec 28, FAULTS 141).
+        if (left >= 0 && left < (NormalRules() ? 8000 : 12000) && !reflects && mine != PlaybookReleaseTarget(me) &&
             (me->GetDistance(mine) > 28.0f || !me->IsWithinLOSInMap(mine)))
         {
             // out of reach: walk in to renew it
@@ -3685,7 +3693,7 @@ bool AiBotAI::TrySpecPolymorphSpareElite()
             }
             return true;
         }
-        if (left >= 0 && left < 12000 && !reflects && mine != PlaybookReleaseTarget(me) && DoCastSpell(mine, poly) == SPELL_CAST_OK)
+        if (left >= 0 && left < (NormalRules() ? 5000 : 12000) && !reflects && mine != PlaybookReleaseTarget(me) && DoCastSpell(mine, poly) == SPELL_CAST_OK)
         {
             {
                 std::lock_guard<std::mutex> guard(gPolyClaimLock);
@@ -3949,7 +3957,7 @@ bool AiBotAI::UpdateSpecCombatWarlock(uint8 spec)
         if (me->GetHealthPercent() < 55.0f && TrySpecSpell(victim, m_spells.warlock.pDrainLife)) return true;   // cb:fold rotation rung, outcome probed at cast
         if (pet && pet->GetPowerPercent(POWER_MANA) > 45.0f &&
             me->GetPowerPercent(POWER_MANA) < 35.0f && TrySpecSpell(pet, SP_DARK_PACT)) return true;   // cb:fold rotation rung, outcome probed at cast
-        if (victim->GetHealthPercent() < 10.0f && TrySpecSpell(victim, SP_DRAIN_SOUL)) return true;   // cb:fold rotation rung, outcome probed at cast
+        if (victim->GetHealthPercent() < 10.0f && !(NormalRules() && me->GetItemCount(6265, false) >= 6) && TrySpecSpell(victim, SP_DRAIN_SOUL)) return true;   // cb:fold rotation rung, outcome probed at cast
         if (TrySpecSpell(victim, m_spells.warlock.pShadowBolt)) return true;   // cb:fold rotation rung, outcome probed at cast
     }
     else if (spec == 1) // Demonology

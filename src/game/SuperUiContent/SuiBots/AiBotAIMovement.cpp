@@ -333,7 +333,15 @@ bool AiBotAI::IsPathSafe(float destX, float destY, float destZ,
     }
 
     uint32 botLevel = me->GetLevel();
-    uint32 maxSafeLevel = botLevel + 3;
+    // A party walks one road: everybody in it is judged by its highest level, or the youngest is left standing (FAULTS 57).
+    uint32 judgedLevel = botLevel;
+    if (NormalRules())
+        if (Group* party = me->GetGroup())
+            for (GroupReference* itr = party->GetFirstMember(); itr != nullptr; itr = itr->next())
+                if (Player const* member = itr->getSource())
+                    judgedLevel = std::max(judgedLevel, uint32(member->GetLevel()));
+    // ... and may dare a little more than one alone; the watch on the road weighs what is really there (FAULTS 70).
+    uint32 maxSafeLevel = judgedLevel + (!NormalRules() ? 3 : m_normal.risky ? 6 : me->GetGroup() ? 5 : 3);   // the brain's WalkRiskCeil
     uint32 myMapId = me->GetMapId();
     bool isRtsCommand = m_currentTask.isRtsCommand;
 
@@ -373,6 +381,10 @@ bool AiBotAI::IsPathSafe(float destX, float destY, float destZ,
     {
         Vector3 const& pt = points[i];
 
+        // [NORMAL-RULES] Whoever already stands among the strong ones is not kept there by them: the way is judged from 45 yards on.
+        if (NormalRules() && me->GetDistance2d(pt.x, pt.y) < 45.f)
+            continue;
+
         for (auto const& pair : allSpawns)
         {
             CreatureData const& data = pair.second;
@@ -403,6 +415,8 @@ bool AiBotAI::IsPathSafe(float destX, float destY, float destZ,
 
             // Skip critters (rabbits, squirrels, etc.)
             if (cInfo->type == CREATURE_TYPE_CRITTER)
+                continue;   // cb:fold hot per-spawn scan filter
+            if (NormalRules() && (cInfo->rank == CREATURE_ELITE_RARE || cInfo->rank == CREATURE_ELITE_RAREELITE))
                 continue;   // cb:fold hot per-spawn scan filter
 
             // Skip service NPCs (vendors, trainers, quest givers, etc.)
@@ -487,6 +501,10 @@ bool AiBotAI::IsPathSafe(float destX, float destY, float destZ,
 
             CreatureInfo const* cInfo = sObjectMgr.GetCreatureTemplate(entry);
             if (!cInfo || cInfo->level_max == 0 || cInfo->type == CREATURE_TYPE_CRITTER)
+                continue;   // cb:fold hot per-spawn scan filter
+            if (cInfo->static_flags1 & (CREATURE_STATIC_FLAG_IMMUNE_TO_PC | CREATURE_STATIC_FLAG_UNINTERACTIBLE))
+                continue;   // cb:fold hot per-spawn scan filter
+            if (NormalRules() && (cInfo->rank == CREATURE_ELITE_RARE || cInfo->rank == CREATURE_ELITE_RAREELITE))
                 continue;   // cb:fold hot per-spawn scan filter
             if (cInfo->npc_flags & (UNIT_NPC_FLAG_VENDOR | UNIT_NPC_FLAG_TRAINER |
                                     UNIT_NPC_FLAG_QUESTGIVER | UNIT_NPC_FLAG_FLIGHTMASTER |
@@ -604,7 +622,11 @@ bool AiBotAI::StartNextPathChunk()
         accumulated, (uint32)chunkPoints.size(), runSpeed, runRate, useSpeed,
         isFinalChunk ? "[FINAL]" : "");
 
+    if (NormalRules() && (NormalSurface(chunkPoints) || NormalWet(chunkPoints))) useSpeed = std::min(useSpeed, me->GetSpeed(MOVE_SWIM));
+    bool const latched = m_suiSuppressArrival;
+    if (NormalRules()) m_suiSuppressArrival = true;
     AiBotMovementIssuer::IssueSmoothedPath(*me, AIBOT_POINT_TASK_DEST, chunkPoints, MOVE_NONE, useSpeed);
+    m_suiSuppressArrival = latched;
 
     return true;
 }
@@ -709,7 +731,25 @@ void AiBotAI::MoveToDestination(float destX, float destY, float destZ, bool stop
         {
             CB_HIT(me->GetGUIDLow(), "cpp-path: navmesh poly located near start");
             float off = me->GetDistance2d(snapX, snapY);
-            if (off > AIBOT_OFFMESH_EPSILON)
+            if (off > AIBOT_OFFMESH_EPSILON && NormalRules())
+            {
+                // [NORMAL-RULES] Walk back onto the mesh; the task stays armed and the resume block paths from there.
+                // Farther off than a step: the ordinary failure below, and the brain decides (Hearthstone at worst).
+                m_didNavmeshSnap = true;
+                if (stopCurrentMovement)
+                    StopMoving();
+                if (TryRemeshStep("move-start"))
+                {
+                    CB_HITV(me->GetGUIDLow(), "cpp-normal: walking back onto the mesh, then on", off);
+                    ClearStoredPath();
+                    m_currentTask.type = TASK_MOVE_TO;
+                    m_currentTask.x = destX;
+                    m_currentTask.y = destY;
+                    m_currentTask.z = destZ;
+                    return;
+                }
+            }
+            else if (off > AIBOT_OFFMESH_EPSILON)
             {
                 CB_HITV(me->GetGUIDLow(), "cpp-path: start off-mesh, re-taring onto navmesh", off);
                 // Off-mesh, but valid navmesh is within the cap → snap onto it and re-path from
@@ -743,7 +783,7 @@ void AiBotAI::MoveToDestination(float destX, float destY, float destZ, bool stop
             // then re-path. Cross-map stranded (shouldn't happen for a live bot) falls through to a
             // real no_path and the C# death/recovery handling owns the strand.
             m_didNavmeshSnap = true;
-            if (m_spawnMapId == me->GetMapId())
+            if (m_spawnMapId == me->GetMapId() && !NormalRules())
             {
                 CB_HIT(me->GetGUIDLow(), "cpp-path: stranded same-map, porting to spawn and re-pathing");
                 float sx = m_spawnX, sy = m_spawnY, sz = m_spawnZ;
@@ -794,8 +834,101 @@ void AiBotAI::MoveToDestination(float destX, float destY, float destZ, bool stop
 
     // ── Generate mmap path and check result ──
     float origX = x, origY = y; // save original for ring scan
+    // [NORMAL-RULES] Where the ordinary search stops short: from station to station of the long road. The goal stays the same.
+    // Each question to a fresh PathInfo: one that knows an older way keeps its beginning.
+    Vector3 station(x, y, z);
+    if (NormalRules())
+    {
+        if (NormalLiftStill(destX, destY, destZ)) return;
+        Vector3 goal(destX, destY, destZ);
+        int const ship = NormalShip(goal);              // the pier, if this journey goes by ship
+        int const gate = ship == 2 ? 2 : NormalGate(goal);
+        if (gate == 2)
+        {
+            m_currentTask.type = TASK_MOVE_TO;
+            m_currentTask.x = destX; m_currentTask.y = destY; m_currentTask.z = destZ;
+            return;
+        }
+        if (gate == 1 || ship == 1) station = goal;
+        PathInfo probe(me);
+        probe.calculate(station.x, station.y, station.z);
+        // NOT_USING_PATH: the ground at the goal is not loaded yet, what comes back is a straight line through the hills.
+        bool const blind = NormalPlunges(probe.getPath());
+        bool const full = !blind && !(probe.getPathType() & (PATHFIND_INCOMPLETE | PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH));
+        // Ankle-deep on a shore counts as water, and the ordinary way from there ended after two yards, at the spot nearest to the goal: three of a party
+        // stood eight minutes on Durotar's coast with 97 times "no path", the two on dry land walked on (Dec 28, 15:49, FAULTS 140).
+        bool const nowhere = (probe.getActualEndPosition() - Vector3(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ())).length() < 10.f;
+        if (!full && (blind || nowhere || !me->IsInWater()))
+        {
+            bool const road = NormalRoad(goal, station);
+            float const endZ = road && m_normal.road.points ? m_normal.road.points->back().z : probe.getActualEndPosition().z;
+            // No road to a goal high above or far below where the ordinary way ends: ask for a lift before setting out, not at the end of
+            // it. The point nearest to Thunder Bluff is a ledge on the flank of the mesa (Haldguard and Berenmane, Dec 28).
+            // A long road that only comes near counts as none here: from 1000 yards away 117 yards short seemed good enough.
+            if (!gate && !ship && std::fabs(destZ - endZ) > 25.f && NormalLift(destX, destY, destZ))
+            {
+                CB_HIT(me->GetGUIDLow(), "cpp-normal: no road to that height, to the lift at once");
+                ClearStoredPath();
+                m_currentTask.type = TASK_MOVE_TO;
+                m_currentTask.x = destX; m_currentTask.y = destY; m_currentTask.z = destZ;
+                return;
+            }
+            // The whole way was searched and ends hundreds of yards short, no lift helps: over the sea or behind the mountains. Xanwolf (14) set out
+            // for Elwynn all the same, 1823 yards short, and stood on a ledge in the Searing Gorge (Dec 28, FAULTS 135). Back to the planner.
+            if (!road && !gate && !ship && m_normal.road.noWay > 0.f && NormalSail(Vector3(destX, destY, destZ)))
+            {
+                m_currentTask.type = TASK_MOVE_TO;
+                m_currentTask.x = destX; m_currentTask.y = destY; m_currentTask.z = destZ;
+                MoveToDestination(destX, destY, destZ, true);
+                return;
+            }
+            if (!road && !gate && m_normal.road.noWay > 0.f && me->IsAlive() && !me->GetGroup() && (m_currentTask.type == TASK_MOVE_TO || m_currentTask.type == TASK_IDLE))
+            {
+                if (ship) { m_normal.ship.phase = 0; m_normal.ship.noneAt = std::max(1u, WorldTimer::getMSTime()); }
+                CB_HITV(me->GetGUIDLow(), "cpp-normal: no way there on foot, errand handed back", m_normal.road.noWay);
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-ROAD] %s: no way to %.1f,%.1f,%.1f, %.0f yd short, gives the errand back", me->GetName(),
+                    destX, destY, destZ, m_normal.road.noWay);
+                char noWay[160];
+                snprintf(noWay, sizeof(noWay), "dest_x=%.1f|dest_y=%.1f|dest_z=%.1f|reason=no_way|short=%.0f", destX, destY, destZ, m_normal.road.noWay);
+                uint64 const noWayCbt = m_currentTask.commandCbt;
+                SuiAbandonJourney();
+                BridgeSendEvent("MOVE_FAILED", noWay, noWayCbt);
+                return;
+            }
+            // In a party only word of it: its planner gives the trip up when a second one says the same (FAULTS 146).
+            if (!road && !gate && m_normal.road.noWay > 0.f && me->IsAlive() && me->GetGroup() && m_normalNoWayTold != m_normal.road.noneAt)
+            {
+                m_normalNoWayTold = m_normal.road.noneAt;
+                char word[128];
+                snprintf(word, sizeof(word), "dest_x=%.1f|dest_y=%.1f|dest_z=%.1f|short=%.0f", destX, destY, destZ, m_normal.road.noWay);
+                sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-ROAD] %s: tells the party there is no way to %.1f,%.1f,%.1f, %.0f yd short", me->GetName(), destX, destY, destZ, m_normal.road.noWay);
+                BridgeSendEvent("NO_WAY", word, m_currentTask.commandCbt);
+            }
+            if (!road) station = gate == 1 || ship == 1 ? goal : Vector3(x, y, z);
+        }
+    }
     PathInfo path(me);
-    path.calculate(x, y, z);
+    path.calculate(station.x, station.y, station.z);
+    if (NormalRules() && NormalPlunges(path.getPath()))
+    {
+        CB_HITV(me->GetGUIDLow(), "cpp-normal: the path drops straight down, refused", path.getPath().size());
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-PATH] %s: path to (%.1f, %.1f, %.1f) begins with a drop, refused", me->GetName(), x, y, z);
+        // A lift first: under Thunder Bluff the refused piece is the 96 yards up which only the platform goes (Haldguard and Berenmane, Dec 28).
+        if (NormalLift(destX, destY, destZ))
+        {
+            ClearStoredPath();
+            m_currentTask.type = TASK_MOVE_TO;
+            m_currentTask.x = destX; m_currentTask.y = destY; m_currentTask.z = destZ;
+            return;
+        }
+        if (NormalWayOut(destX, destY, destZ, true)) return;
+        char dropData[160];
+        snprintf(dropData, sizeof(dropData), "dest_x=%.1f|dest_y=%.1f|dest_z=%.1f|reason=no_path|start_isolated=1", destX, destY, destZ);
+        uint64 const dropCbt = m_currentTask.commandCbt;
+        SuiAbandonJourney();
+        BridgeSendEvent("MOVE_FAILED", dropData, dropCbt);
+        return;
+    }
 
     PathType pType = path.getPathType();
     // INCOMPLETE is a valid PARTIAL leg now — only NOPATH needs recovery.
@@ -809,7 +942,7 @@ void AiBotAI::MoveToDestination(float destX, float destY, float destZ, bool stop
     // ── Navmesh seam (cave mouth): dest is NOPATH but we're right next to it ──
     // Reached only with an ON-MESH start (the off-mesh alarm above already re-tared a bad start),
     // so a NOPATH here within seam range is a genuine unmeshed gap to the dest — cross it.
-    if (!pathOk && me->GetDistance2d(origX, origY) <= AIBOT_SEAM_CROSS_DIST)
+    if (!pathOk && me->GetDistance2d(origX, origY) <= AIBOT_SEAM_CROSS_DIST && (m_currentTask.creatureEntry != 0 || !NormalRules()))
     {
         CB_HIT(me->GetGUIDLow(), "cpp-path: NOPATH but near dest, seam candidate");
         // §4: an enriched objective MOVE_TO does NOT teleport into the cave — grind at the mouth.
@@ -874,7 +1007,7 @@ void AiBotAI::MoveToDestination(float destX, float destY, float destZ, bool stop
             retryPath.calculate(nx, ny, z);
             PathType retryType = retryPath.getPathType();
 
-            if (!(retryType & PATHFIND_NOPATH))
+            if (!(retryType & PATHFIND_NOPATH) && !(NormalRules() && (retryType & (PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH)) && !me->IsInWater()))
             {
                 CB_HIT(me->GetGUIDLow(), "cpp-path: nudge succeeded, using nudged dest");
                 x = nx;
@@ -909,7 +1042,7 @@ void AiBotAI::MoveToDestination(float destX, float destY, float destZ, bool stop
             ringPath.calculate(rx, ry, z);
             PathType ringType = ringPath.getPathType();
 
-            if (!(ringType & PATHFIND_NOPATH))
+            if (!(ringType & PATHFIND_NOPATH) && !(NormalRules() && (ringType & (PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH)) && !me->IsInWater()))
             {
                 CB_HITV(me->GetGUIDLow(), "cpp-path: ring scan hit, using ring point", i * 45);
                 x = rx;
@@ -940,7 +1073,7 @@ void AiBotAI::MoveToDestination(float destX, float destY, float destZ, bool stop
         // The START is on-mesh (off-mesh was re-tared at the top) but we still can't path OUT —
         // a learned cave-portal seam between us and open terrain. Teleport to the recorded outside
         // anchor and re-path. One per journey.
-        if (stopCurrentMovement && !m_didBoundaryExit)
+        if (stopCurrentMovement && !m_didBoundaryExit && !NormalRules())
         {
             CB_HIT(me->GetGUIDLow(), "cpp-path: boundary escape check, one-shot armed");
             if (NavBoundary const* b = FindNavBoundaryNear(me->GetPositionX(), me->GetPositionY(), AIBOT_BOUNDARY_SCOPE))   // cb:fold checker artifact, decl-if condition; arm probed inside
@@ -967,6 +1100,8 @@ void AiBotAI::MoveToDestination(float destX, float destY, float destZ, bool stop
         // checks "is there a poly under me" and an island HAS one. Probe the start and tag the event
         // (start_isolated=1) so C# keeps the failure per-bot instead of blacklisting the dest fleet-wide.
         bool startIsolated = IsStartIsolated();
+        if (NormalRules() && NormalWayOut(origX, origY, destZ, startIsolated))
+            return;
         CB_HITV(me->GetGUIDLow(), "cpp-path: MOVE_FAILED no_path, start_isolated in value", startIsolated ? 1 : 0);
         sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
             "[AIBOT-PATH] %s: MOVE_FAILED — no_path to (%.1f, %.1f, %.1f)%s",
@@ -1030,6 +1165,8 @@ void AiBotAI::MoveToDestination(float destX, float destY, float destZ, bool stop
         // and their failures poisoned the C# fleet no-path memory (76% of the inflow). Probe the
         // start and tag the event so C# can tell "dest unreachable" from "I am unreachable".
         bool startIsolated = IsStartIsolated();
+        if (NormalRules() && NormalWayOut(origX, origY, destZ, startIsolated))
+            return;
         CB_HITV(me->GetGUIDLow(), "cpp-path: degenerate partial start_isolated in value", startIsolated ? 1 : 0);
         sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
             "[AIBOT-PATH] %s: degenerate partial (%.1fyd, %u waypoints) — MOVE_FAILED no_path%s",
@@ -1069,6 +1206,7 @@ void AiBotAI::MoveToDestination(float destX, float destY, float destZ, bool stop
     // size<3 early-return inside SmoothPathCorners, so there is no path from a Detour
     // point to MovebyPath that skips grounding. See GroundPathPoints for the full why.
     GroundPathPoints(smoothed, "path-waypoint");
+    if (NormalRules()) { m_normal.leg = smoothed; NormalSurface(m_normal.leg, true); }      // the watch judges the way that is swum
 
     // ── Complete + short path: smoothed MovePoint straight to dest ──
     if (!isPartial && totalDist <= AIBOT_PATH_CHUNK_DIST)
@@ -1085,7 +1223,11 @@ void AiBotAI::MoveToDestination(float destX, float destY, float destZ, bool stop
             "[AIBOT-PATH] %s: short path (%.0fyd, %u waypoints, %u smoothed) — smoothed MovePoint (speed=%.1f)",
             me->GetName(), totalDist, (uint32)points.size(), (uint32)smoothed.size(), useSpeed);
 
+        if (NormalRules() && (NormalSurface(smoothed) || NormalWet(smoothed))) useSpeed = std::min(useSpeed, me->GetSpeed(MOVE_SWIM));
+        bool const latched = m_suiSuppressArrival;
+        if (NormalRules()) m_suiSuppressArrival = true;
         AiBotMovementIssuer::IssueSmoothedPath(*me, AIBOT_POINT_TASK_DEST, smoothed, MOVE_NONE, useSpeed);
+        m_suiSuppressArrival = latched;
         return;
     }
 
@@ -1283,6 +1425,8 @@ bool AiBotAI::IsStartIsolated()
 // ============================================================
 void AiBotAI::TeleportToWalkable(float x, float y, float z, float o, const char* tag)
 {
+    if (NormalRules())
+        return;
     float gx = x, gy = y, gz = z;
     ReGroundZ(gx, gy, gz, tag);
     me->NearTeleportTo(gx, gy, gz, o);
@@ -1360,6 +1504,21 @@ void AiBotAI::ReGroundZ(float x, float y, float& z, const char* tag, float maxDr
     me->UpdateAllowedPositionZ(x, y, ground);
 
     float const drop = zReq - ground;
+
+    // Only points of a route (they pass a cap): their height comes from the mesh and is off by a hand's breadth. Elsewhere the height is
+    // the character's own, and two yards below the surface can be the upper floor of a mine (Lethfang in the Fargodeep).
+    if (drop > 3.f && maxDrop > 0.f && NormalRules())
+    {
+        float const land = me->GetTerrain()->GetHeightStatic(x, y, zReq, false);
+        if (land > INVALID_HEIGHT && land >= zReq - 0.5f && land - zReq < 1.f)
+        {
+            CB_HITV(me->GetGUIDLow(), "cpp-path: a little under the surface, not down in the cave below it", drop);
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-GROUND] %s: %s surface at %.1f for %.1f, not the floor %.1fyd below @ (%.1f, %.1f)",
+                me->GetName(), tag ? tag : "?", land, zReq, drop, x, y);
+            z = land;
+            return;
+        }
+    }
 
     if (drop > 0.5f)
     {
@@ -1600,7 +1759,8 @@ bool AiBotAI::TryRemeshStep(const char* why)
         CB_HITV(me->GetGUIDLow(), "cpp-path: start on mesh, dest is the problem", off);
         return false;
     }
-    if (off > AIBOT_REMESH_STEP_MAX)
+    // [NORMAL-RULES] Sunk through the floor in a fight (5 yards under a cave, 9 under a hillside): up again, there is no port.
+    if (off > (NormalRules() && dz > 2.f ? 14.f : AIBOT_REMESH_STEP_MAX))
     {
         CB_HITV(me->GetGUIDLow(), "cpp-path: remesh step too far to walk, refusing", off);
         sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,

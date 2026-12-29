@@ -143,7 +143,7 @@ public:
             // was gated on creatureEntry != 0, so GroupGrind followers fell straight through to
             // three parallel SelectGrindTarget calls — the post-kill fan-out. Logged once per
             // hold episode, not per tick.
-            if (!objective)
+            if (!objective || bot.NormalTankOpens(FindAnchorPlayer(bot)))   // [NORMAL-RULES] one fight at a time on the way to a prey as well
             {
                 CB_HIT(CbGuid(bot), "cpp-doctrine: team, follower on idle grind leg");
                 Player* anchor = FindAnchorPlayer(bot);
@@ -285,6 +285,11 @@ private:
                 // Fighting: keep the commitment AND pre-elect the next target on a throttle
                 // (the chain queue). The election happens DURING the fight so the kill boundary
                 // is a handoff, not a stop-scan-walk.
+                if (Unit* loose = bot.NormalLoose(mine))
+                {
+                    TraceAnchorFocus(me, loose, "it is on one of ours");
+                    return loose;
+                }
                 RefreshQueuedNext(bot, me, mine);
                 TraceAnchorFocus(me, mine, "self, committing until dead");
                 return mine;
@@ -307,6 +312,11 @@ private:
                     {
                         CB_HIT(me->GetGUIDLow(), "cpp-doctrine: team, chain, attacker preempts queue");
                         m_queuedNextGuid.Clear();   // the fight found us; the queue re-elects next fight
+                        if (Unit* here = bot.NormalLoose(pAggro))
+                        {
+                            TraceAnchorFocus(me, here, "chain: it stands here");
+                            return here;
+                        }
                         TraceAnchorFocus(me, pAggro, "chain: attacker preempts");
                         return pAggro;
                     }
@@ -343,6 +353,9 @@ private:
         }
 
         Unit* pVictim = anchor->GetVictim();
+        if (pVictim)
+            if (Unit* weakest = bot.NormalWeakest(anchor))   // [NORMAL-RULES] the tank gathers, the others finish one after the other
+                pVictim = weakest;
 
         // Rung 1: a live, valid, in-range anchor victim is authoritative: adopt + remember +
         // reset the sticky budget.

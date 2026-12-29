@@ -417,7 +417,9 @@ bool PlayerBotMgr::AddBot(PlayerBotAI* ai)
     e->playerGUID = sObjectMgr.GeneratePlayerLowGuid();
     e->customBot = true;
     ai->botEntry = e.get();
-    m_bots.insert({ e->playerGUID, e });
+    // The number was just generated, so an entry under it belongs to a deleted character: insert() would keep that one
+    // and bring its class and level back (2026-12-27: two level 1 orders came out as level 60).
+    m_bots[e->playerGUID] = e;
     return AddBot(e->playerGUID, false);
 }
 

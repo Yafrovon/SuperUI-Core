@@ -33,6 +33,8 @@
 // Distance between path steps
 #define SMOOTH_PATH_STEP_SIZE 2.0f
 
+bool SuiNormalShunsFire(Unit const* who);      // [NORMAL-RULES] SuiNormalFire.inl
+
 ////////////////// PathInfo //////////////////
 PathInfo::PathInfo(Unit const* owner) :
     m_polyLength(0), m_type(PATHFIND_BLANK), m_useStraightPath(false), m_forceDestination(false),
@@ -676,7 +678,7 @@ void PathInfo::createFilter()
     // server-driven mover already excludes these; the AiBot PathInfo did not, so bots walked straight
     // up mountains. Scoped to bots via IsBot() so ordinary creature chase/leash is unchanged.
     if (m_sourceUnit->GetTypeId() == TYPEID_PLAYER && ((Player const*)m_sourceUnit)->IsBot())
-        excludeFlags |= NAV_STEEP_SLOPES;
+        excludeFlags |= NAV_STEEP_SLOPES | (SuiNormalShunsFire(m_sourceUnit) ? NAV_UNUSED2 : 0);
     m_filter.setIncludeFlags(includeFlags);
     m_filter.setExcludeFlags(excludeFlags);
 

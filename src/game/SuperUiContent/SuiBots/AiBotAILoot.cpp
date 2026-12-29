@@ -178,7 +178,11 @@ void AiBotAI::DoAutoLoot(ObjectGuid creatureGuid)
             creature->SetLootRecipient(me);
         }
 
-        creature->GenerateLootForBody(me, me->GetGroup());
+        // [NORMAL-RULES] What the kill rolled is what lies there.
+        if (NormalRules())
+            CB_HIT(me->GetGUIDLow(), "cpp-normal: loot as the kill rolled it");
+        else
+            creature->GenerateLootForBody(me, me->GetGroup());
         creature->lootForBody = true;
 
         sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
@@ -663,7 +667,7 @@ float AiBotAI::ScoreItem(ItemPrototype const* proto, uint8 slot) const
         }
     }
     // Non-tank Arms remains deliberately two-handed-axe specialized.
-    else if (me->GetClass() == CLASS_WARRIOR && GetCombatSpecTab() == 0)
+    else if (me->GetClass() == CLASS_WARRIOR && GetCombatSpecTab() == 0 && !(NormalRules() && me->GetLevel() < 40))
     {   // cb:fold arms axe gate, rejections probed inside
         if (slot == EQUIPMENT_SLOT_MAINHAND &&
            (!proto->IsWeapon() || proto->SubClass != ITEM_SUBCLASS_WEAPON_AXE2))

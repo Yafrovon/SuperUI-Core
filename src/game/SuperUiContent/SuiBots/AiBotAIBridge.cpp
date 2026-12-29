@@ -18,6 +18,14 @@
  */
 
 #include "AiBotAIMain.h"
+#include "Config/Config.h"
+
+// The bridge port comes from mangosd.conf (SuperUi.BridgePort), so that a second world talks to its own web app.
+static uint16 SuiBridgePort()
+{
+    static uint16 const port = uint16(sConfig.GetIntDefault("SuperUi.BridgePort", BRIDGE_PORT));
+    return port;
+}
 #include "AiBotTalents.h"
 #include "SuiHero.h"
 #include "SuiPossess.h"      // [SUI] free-view command waiver on the possessed drop
@@ -84,7 +92,7 @@ void AiBotAI::BridgeConnect()
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(BRIDGE_PORT);
+    addr.sin_port = htons(SuiBridgePort());
     inet_pton(AF_INET, BRIDGE_HOST, &addr.sin_addr);
  
     if (connect(m_bridgeSocket, (struct sockaddr*)&addr, sizeof(addr)) < 0)
@@ -116,7 +124,7 @@ void AiBotAI::BridgeConnect()
     m_bridgeSendBuf.clear();   // Session 36: never carry a stale queue across connections
  
     sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-BRIDGE] %s: connected to %s:%d",
-        me->GetName(), BRIDGE_HOST, BRIDGE_PORT);
+        me->GetName(), BRIDGE_HOST, int(SuiBridgePort()));
 }
 
 
@@ -437,7 +445,8 @@ void AiBotAI::BridgeSendState()
     const char* activityStr = "idle";
     if (me->IsInCombat())
         activityStr = "engaged"; // cb:fold state field mapping
-    else if (me->HasAura(AB_SPELL_FOOD) || me->HasAura(AB_SPELL_DRINK)) // cb:fold state field mapping, carried by STATE taskActivity
+    else if (me->HasAura(AB_SPELL_FOOD) || me->HasAura(AB_SPELL_DRINK) || // cb:fold state field mapping, carried by STATE taskActivity
+             (NormalRules() && m_normal.sitSinceMs && me->GetStandState() != UNIT_STAND_STATE_STAND))
         activityStr = "recovering"; // cb:fold state field mapping
     else if (me->IsMoving()) // cb:fold state field mapping
         activityStr = "traveling"; // cb:fold state field mapping
@@ -482,6 +491,16 @@ void AiBotAI::BridgeSendState()
         }
     }
 
+    bool const normalRules = NormalRules();
+    uint32 normalNeed = 0;
+    std::string normalHome;
+    uint32 normalLesson = 0;
+    if (normalRules)
+        NormalStateFields(normalNeed, normalHome, normalLesson);
+    uint32 const normalWish = normalRules ? NormalArmWish() : 0u;
+    SpellAuraHolder const* sickness = normalRules ? me->GetSpellAuraHolder(SPELL_ID_PASSIVE_RESURRECTION_SICKNESS) : nullptr;
+    uint32 const normalWeak = sickness && sickness->GetAuraDuration() > 0 ? uint32(sickness->GetAuraDuration()) / 1000u + 1u : 0u;
+
     char json[4096];
     char const* specProfile = botEntry
         ? AiBotTalents::GetProfileName(me->GetClass(), botEntry->specTab)
@@ -502,7 +521,7 @@ void AiBotAI::BridgeSendState()
         "\"taskKind\":\"%s\",\"taskActivity\":\"%s\","
         "\"taskCreature\":%u,\"taskDestX\":%.2f,\"taskDestY\":%.2f,\"taskDestZ\":%.2f,\"taskKills\":%d,"
         "\"quests\":\"%s\","
-        "\"questId\":%u,\"questStatus\":%u,\"possessed\":%u,\"conscripted\":%u}}",
+        "\"questId\":%u,\"questStatus\":%u,\"possessed\":%u,\"conscripted\":%u,\"normal_rules\":%u,\"supplyNeed\":%u,\"home\":\"%s\",\"trainCost\":%u,\"weaponWish\":%u,\"weak\":%u}}",
         me->GetGUIDLow(),
         me->GetHealth(), me->GetMaxHealth(),
         me->GetPower(POWER_MANA), me->GetMaxPower(POWER_MANA),
@@ -521,7 +540,7 @@ void AiBotAI::BridgeSendState()
         m_currentTask.creatureEntry, m_currentTask.x, m_currentTask.y, m_currentTask.z, m_currentTask.killCount,
         questBlob.c_str(),
         m_trackedQuestId, questStatus, m_possessed ? 1u : 0u,
-        IsSuiConscripted() ? 1u : 0u);
+        IsSuiConscripted() ? 1u : 0u, normalRules ? 1u : 0u, normalNeed, normalHome.c_str(), normalLesson, normalWish, normalWeak);
 
     BridgeSend(json);
 }
@@ -846,6 +865,41 @@ void AiBotAI::BridgeProcessLine(const char* line)
         BridgeHandleUseGameObject(line); // cb:fold dispatch, carried by dispatch probe
     else if (strcmp(msgType, "QUEST_CAST") == 0) // cb:fold dispatch, carried by dispatch probe
         BridgeHandleQuestCast(line); // cb:fold dispatch, carried by dispatch probe
+    else if (strcmp(msgType, "ENTER_DOOR") == 0 && NormalRules()) // cb:fold dispatch, carried by dispatch probe
+    {
+        int map = 0;
+        JsonExtractInt(line, "map", map);
+        m_normal.door.on = true;
+        m_normal.door.to = uint32(map);
+        m_normal.door.since = WorldTimer::getMSTime();
+        m_normal.door.cbt = m_bridgeDispatchCbt;
+        NormalDoorTick();
+    }
+    else if (strcmp(msgType, "DUNGEON_STEP") == 0 && NormalRules()) // cb:fold dispatch, carried by dispatch probe
+    {
+        float x = 0.f, y = 0.f, z = 0.f;
+        JsonExtractFloat(line, "x", x);
+        JsonExtractFloat(line, "y", y);
+        JsonExtractFloat(line, "z", z);
+        m_normal.step.cbt = m_bridgeDispatchCbt;
+        NormalStepBegin(Vector3(x, y, z), 25.f);
+    }
+    else if (strcmp(msgType, "QUEST_USE") == 0 && NormalRules()) // cb:fold dispatch, carried by dispatch probe
+    {
+        int quest = 0, item = 0, entry = 0, call = 0;
+        JsonExtractInt(line, "quest_id", quest);
+        JsonExtractInt(line, "item", item);
+        JsonExtractInt(line, "entry", entry);
+        JsonExtractInt(line, "call", call);
+        NormalUse(quest, item, entry, call != 0);
+    }
+    else if (strcmp(msgType, "OPEN_OBJECT") == 0 && NormalRules()) // cb:fold dispatch, carried by dispatch probe
+    {
+        int quest = 0, entry = 0;
+        JsonExtractInt(line, "quest_id", quest);
+        JsonExtractInt(line, "entry", entry);
+        NormalOpen(quest, entry);
+    }
     else if (strcmp(msgType, "FORM_GROUP") == 0) // cb:fold dispatch, carried by dispatch probe
        BridgeHandleFormGroup(line); // cb:fold dispatch, carried by dispatch probe
     else if (strcmp(msgType, "DISBAND_GROUP") == 0) // cb:fold dispatch, carried by dispatch probe
@@ -1063,6 +1117,13 @@ void AiBotAI::BridgeHandleTeleport(const char* json)
     const char* payload = strstr(json, "\"payload\"");
     if (!payload) payload = json; // cb:fold payload fallback detail
 
+    if (NormalRules())
+    {
+        CB_HIT(me->GetGUIDLow(), "cpp-normal: teleport refused");
+        BridgeSendEvent("TELEPORT_FAIL", "reason=protected_travel");
+        return;
+    }
+
     int mapId = (int)me->GetMapId();   // default = current map (a missing mapId is same-map)
     float x = 0.0f, y = 0.0f, z = 0.0f;
     float o = me->GetOrientation();    // default = keep facing
@@ -1214,6 +1275,9 @@ void AiBotAI::BridgeHandleMoveTo(const char* json)
     int entry = 0, killCount = 0;
     float grindRadius = 0.0f;
     JsonExtractInt(payload, "creature_entry", entry);
+    int risky = 0;
+    JsonExtractInt(payload, "risky", risky);
+    m_normal.risky = risky == 1;   // [NORMAL-RULES] nobody ports out of a land that is far too hard: then by the dangerous road
     JsonExtractInt(payload, "kill_count", killCount);
     JsonExtractFloat(payload, "grind_radius", grindRadius);
 
@@ -1250,6 +1314,12 @@ void AiBotAI::BridgeHandleMoveTo(const char* json)
         CB_HIT(me->GetGUIDLow(), "cpp-move: plain travel, sampling arrival jitter ring");
         float jx = x, jy = y, jz = z;
         bool found = false;
+        float floorHere = z;
+        if (NormalRules())
+        {
+            me->UpdateAllowedPositionZ(x, y, floorHere);
+            floorHere = std::min(floorHere, z);
+        }
         for (int t = 0; t < AIBOT_ARRIVE_JITTER_TRIES; ++t)
         {
             float ang  = frand(0.0f, 2.0f * M_PI_F);
@@ -1258,6 +1328,11 @@ void AiBotAI::BridgeHandleMoveTo(const char* json)
             float cy = y + dist * sinf(ang);
             float cz = z;
             ReGroundZ(cx, cy, cz, "arrive-jitter");   // keep the candidate on the floor before path-checking
+            if (NormalRules() && std::fabs(cz - floorHere) > 3.0f)
+            {
+                CB_HITV(me->GetGUIDLow(), "cpp-move: ring point on another floor than the goal, next one", cz - floorHere);
+                continue;
+            }
 
             PathInfo probe(me);
             probe.calculate(cx, cy, cz);
@@ -1677,7 +1752,8 @@ void AiBotAI::BridgeHandleApplyCombatLoadout(const char* json)
         ResetSpellData();
         PopulateSpellData();
         AddAllSpellReagents();
-        me->UpdateSkillsToMaxSkillsForLevel();
+        if (!NormalRules())
+            me->UpdateSkillsToMaxSkillsForLevel();
         SummonPetIfNeeded();
     };
 
@@ -1930,6 +2006,9 @@ void AiBotAI::BridgeHandleQuestInteract(const char* json)
     JsonExtractInt(payload, "quest_id", questId);
     JsonExtractInt(payload, "npc_entry", npcEntry);
     JsonExtractString(payload, "action", action, sizeof(action));
+    // [NORMAL-RULES] "force_accept" / "force_complete": the brain's word for an NPC inside a building. We walk in; same talk.
+    if (NormalRules() && !strncmp(action, "force_", 6))
+        memmove(action, action + 6, strlen(action + 6) + 1);
 
     if (questId <= 0 || npcEntry <= 0 || action[0] == '\0')
     {
@@ -1960,6 +2039,8 @@ void AiBotAI::BridgeHandleQuestInteract(const char* json)
         }
     }
 
+    if (!pNpc && NormalRules() && NormalAwaitGiver(json, uint32(npcEntry)))
+        return;
     if (!pNpc)
     {
         CB_HITV(me->GetGUIDLow(), "cpp-quest: giver not found within 15yd, QUEST_INTERACT_FAIL", npcEntry);
@@ -2084,11 +2165,15 @@ void AiBotAI::BridgeHandleQuestInteract(const char* json)
 
         me->AddQuest(pQuest, pNpc);
         m_trackedQuestId = (uint32)questId;
+        // What the giver does to us on taking it, as in the client's way (QuestHandler): the druids learn the way to Moonglade so.
+        if (NormalRules() && pQuest->GetSrcSpell() > 0)
+            me->CastSpell(me, pQuest->GetSrcSpell(), true);
 
         // Session 27: zero-objective delivery/talk quests need explicit CompleteQuest so
         // CanRewardQuest passes at turn-in.
         if (pQuest->GetReqCreatureOrGOcount() == 0 && pQuest->GetReqItemsCount() == 0
-            && me->GetQuestStatus((uint32)questId) != QUEST_STATUS_COMPLETE)
+            && me->GetQuestStatus((uint32)questId) != QUEST_STATUS_COMPLETE
+            && (!NormalRules() || me->CanCompleteQuest((uint32)questId)))   // a mine wants to be explored first
         {
             CB_HITV(me->GetGUIDLow(), "cpp-quest: no objectives, marked complete for turn-in", questId);
             me->CompleteQuest((uint32)questId);
@@ -2130,6 +2215,15 @@ void AiBotAI::BridgeHandleQuestInteract(const char* json)
         // Pick the best CHOICE reward (gear upgrade by score, else highest vendor value).
         // Fixed rewards are granted regardless; this index only selects among "pick one" items.
         uint32 rewardChoice = ChooseQuestReward(pQuest);
+
+        // [NORMAL-RULES] Handed in a moment ago, the order just came twice: say so again instead of reporting a failure.
+        if (NormalRules() && !pQuest->IsRepeatable() && me->GetQuestRewardStatus(uint32(questId)))
+        {
+            char done[32];
+            snprintf(done, sizeof(done), "%d", questId);
+            BridgeSendEvent("QUEST_COMPLETE_ACK", done);
+            return;
+        }
 
         if (!me->CanRewardQuest(pQuest, rewardChoice, false))
         {
@@ -2221,6 +2315,13 @@ void AiBotAI::BridgeHandleLearnSpell(const char* json)
     {
         CB_HITV(me->GetGUIDLow(), "cpp-train: spell already known, ignored", spellId);
         sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL, "[AIBOT-BRIDGE] %s: LEARN_SPELL already knows %d", me->GetName(), spellId);
+        return;
+    }
+
+    if (NormalRules())
+    {
+        CB_HITV(me->GetGUIDLow(), "cpp-normal: spell gift refused, trainers teach", spellId);
+        BridgeSendEvent("LEARN_REFUSED", "reason=normal_rules");
         return;
     }
 
@@ -2650,6 +2751,13 @@ void AiBotAI::BridgeHandleSetTask(const char* json)
         sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
             "[AIBOT-BRIDGE] %s: SET_TASK IDLE (clearing task)", me->GetName());
     }
+    else if (strcmp(taskType, "HEARTH") == 0 && NormalRules())
+        NormalHearth();
+    else if (strcmp(taskType, "PORT_HOME") == 0 && NormalRules())
+    {
+        CB_HIT(me->GetGUIDLow(), "cpp-normal: port home refused");
+        BridgeSendEvent("PORT_HOME_REFUSED", "reason=protected_travel");
+    }
     else if (strcmp(taskType, "PORT_HOME") == 0)
     {
         CB_HIT(me->GetGUIDLow(), "cpp-task: PORT_HOME requested");
@@ -2865,6 +2973,13 @@ void AiBotAI::BridgeHandleTakeFlight(const char* json)
         return;
     }
  
+    // [NORMAL-RULES] Only from and to flight points the character has visited (NormalResupply learns them beside the master).
+    if (NormalRules() && (!me->GetTaxi().IsTaximaskNodeKnown((uint32)sourceNode) || !me->GetTaxi().IsTaximaskNodeKnown((uint32)destNode)))
+    {
+        CB_HITV(me->GetGUIDLow(), "cpp-normal: flight point not visited yet, FLIGHT_FAILED", destNode);
+        BridgeSendEvent("FLIGHT_FAILED", "node unknown");
+        return;
+    }
     // Ensure bot knows both taxi nodes (unlock them)
     me->GetTaxi().SetTaximaskNode((uint32)sourceNode);
     me->GetTaxi().SetTaximaskNode((uint32)destNode);
@@ -3137,6 +3252,7 @@ void AiBotAI::BridgeHandleSellItems(const char* json)
             return;
         }
 
+        if (NormalPetFood(proto)) return;   // [NORMAL-RULES] the hunter's companion eats too
         // --- BAGS: sell unequipped bags that aren't upgrades ---
         if (proto->Class == ITEM_CLASS_CONTAINER || proto->Class == ITEM_CLASS_QUIVER)
         {
@@ -3414,9 +3530,18 @@ void AiBotAI::BridgeHandleRepairItems(const char* json)
     // still walk the whole repair MOTION (route to the NPC, interact) — but the repair is FREE:
     // cost=false repairs every item WITHOUT deducting money, so a damaged bot that reaches a
     // repair NPC always leaves fully repaired. (The not_enough_gold branch below is now dead.)
-    uint32 totalCost = me->DurabilityRepairAll(false, 1.0f);
+    // [NORMAL-RULES] Out of their own purse, item by item as far as it reaches, at the price their standing gives.
+    bool const paidRepair = NormalRules();
+    uint32 const purse = me->GetMoney();
+    uint32 totalCost = me->DurabilityRepairAll(paidRepair, paidRepair ? me->GetReputationPriceDiscount(pRepairNpc) : 1.0f);
+    if (paidRepair) totalCost = purse - me->GetMoney();     // the Core takes the money and answers 0 all the same (92 of 92, Dec 28)
  
-    if (false && totalCost == 0 && hasDamage)   // [FREE-REPAIR] dead branch: repair never charges now
+    // A scratch on grey gear rounds down to no copper at all and is mended all the same.
+    bool stillWorn = false;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (Item* worn = me->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            stillWorn = stillWorn || worn->GetUInt32Value(ITEM_FIELD_DURABILITY) < worn->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
+    if (paidRepair && totalCost == 0 && stillWorn)   // [FREE-REPAIR] only under normal rules can it be too dear
     {   // cb:fold dead branch, free repair never charges
         // Gear is damaged but nothing was repaired — can't afford
         sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
@@ -3620,12 +3745,13 @@ void AiBotAI::BridgeHandleQuestCast(const char* json)
     else if (entryInt > 0)
     {
         CB_HITV(me->GetGUIDLow(), "cpp-quest: cast target by nearest entry", entryInt);
+        if (NormalRules()) radius = 28.0f;
         std::list<Creature*> creatureList;
         me->GetCreatureListWithEntryInGrid(creatureList, (uint32)entryInt, radius);
         float closest = 999.0f;
         for (auto* c : creatureList)
         {
-            if (!c || !c->IsAlive())
+            if (!c || !c->IsAlive() || (NormalRules() && NormalUsedOn(c)))
                 continue; // cb:fold nearest candidate scan
             float d = me->GetDistance(c);
             if (d < closest)
@@ -3676,6 +3802,12 @@ void AiBotAI::BridgeHandleQuestCast(const char* json)
     me->SetFacingToObject(pTarget);
 
     bool triggered = !me->HasSpell(spellId);
+    if (NormalRules())
+    {
+        CB_HITV(me->GetGUIDLow(), "cpp-normal: quest spell, reported when it has gone off", spellId);
+        NormalCast(pTarget, spellId);
+        return;
+    }
     me->CastSpell(pTarget, spellId, triggered);
 
     // If the live test shows the cast alone doesn't credit the objective, uncomment:
@@ -4209,6 +4341,12 @@ void AiBotAI::BridgeHandleResurrect(const char* json)
                 }
                 return;
             }
+    }
+
+    if (NormalRules())
+    {
+        CB_HIT(me->GetGUIDLow(), "cpp-normal: ordered revival ignored, own corpse run");
+        return;
     }
 
     int atGraveyard = 0;

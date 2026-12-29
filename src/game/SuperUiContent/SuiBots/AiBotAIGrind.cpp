@@ -308,6 +308,8 @@ Unit* AiBotAI::SelectGrindTarget(Unit* pExcept) const
                 continue;
             }
 
+            if (NormalTooMuch(c))
+                continue;   // [NORMAL-RULES] more than we can take would come along
             float score = d + const_cast<AiBotAI*>(this)->CountNearbyHostiles(c, 15.0f) * AGGRO_PENALTY;
             if (score < bestScore)
             {   // cb:fold probed on next line
@@ -443,6 +445,9 @@ Unit* AiBotAI::SelectGrindTarget(Unit* pExcept) const
         // skip critters (Cow/Sheep/Chicken — 0 XP farm)
         if (CreatureInfo const* ci = c->GetCreatureInfo()) // cb:fold creature info deref, critter verdict probed inside
         {   // cb:fold creature info deref, critter verdict probed inside
+            // [NORMAL-RULES] Alone and only after experience: rare and elite ones are left alone (as in the TBC core).
+            if (NormalRules() && !me->GetGroup() && ci->rank != CREATURE_ELITE_NORMAL)
+                continue;
             if (ci->type == CREATURE_TYPE_CRITTER)
             {   // cb:fold probed on next line
                 CB_HIT(me->GetGUIDLow(), "cpp-grind: xp scan skip, critter");
@@ -477,6 +482,8 @@ Unit* AiBotAI::SelectGrindTarget(Unit* pExcept) const
             continue;
         }
 
+        if (NormalTooMuch(c))
+            continue;   // [NORMAL-RULES]
         float d = me->GetDistance(c);
         if (cl >= prefLow && cl <= prefHigh)
         {   // cb:fold probed on next line
@@ -646,6 +653,8 @@ Unit* AiBotAI::ScanApproachTarget()
             continue; // cb:fold approach sweep filter, election probed below
         if (c->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_TAPPED) && !c->IsTappedBy(me))
             continue; // cb:fold approach sweep filter, election probed below
+        if (NormalTooMuch(c))
+            continue;   // [NORMAL-RULES] what we would not pull is no reason to stop here
         // NO center-radius filter, NO LOS — scan around the bot, path to it (§4.2).
         float d = me->GetDistance(c);
         if (d < bestDist)

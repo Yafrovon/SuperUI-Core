@@ -1548,6 +1548,17 @@ void AiBotAI::MovementInform(uint32 MovementType, uint32 Data)
                 return;
             }
 
+            if (NormalRules() && !m_pathWaypoints.empty())
+            {
+                Vector3 const& end = m_pathWaypoints[std::min(size_t(m_pathIndex), m_pathWaypoints.size() - 1)];
+                if (me->GetDistance2d(end.x, end.y) > 6.f)
+                {
+                    CB_HITV(me->GetGUIDLow(), "cpp-normal: stopped on the way, not arrived", m_pathIndex);
+                    ClearStoredPath();
+                    return;
+                }
+            }
+
             // More chunks remaining in the current (possibly partial) leg?
             if (!m_pathWaypoints.empty() &&
                 m_pathIndex < (uint32)m_pathWaypoints.size() - 1)
@@ -1593,7 +1604,7 @@ void AiBotAI::MovementInform(uint32 MovementType, uint32 Data)
                         m_contLastDist = -1.0f;
                         m_contNoProgress = 0;
                     }
-                    if (m_contLastDist >= 0.0f && (m_contLastDist - dist) < 5.0f)
+                    if (m_contLastDist >= 0.0f && (m_contLastDist - dist) < 5.0f && !(NormalRules() && (m_normal.road.points || m_normal.ship.phase)))   // a road may lead away first
                     {
                         CB_HITV(me->GetGUIDLow(), "cpp-task: continuation gained little ground", m_contNoProgress);
                         ++m_contNoProgress;
@@ -2388,7 +2399,7 @@ void AiBotAI::UpdateTravelStuckWatchdog()
 {
     uint32 const now = WorldTimer::getMSTime();
 
-    bool traveling = m_currentTask.type != TASK_IDLE && !me->IsInCombat();
+    bool traveling = m_currentTask.type != TASK_IDLE && !me->IsInCombat() && !(NormalRules() && (m_normal.ship.phase > 1 || me->GetTransport()));
     if (traveling)
     {
         CB_HIT(me->GetGUIDLow(), "cpp-main: watchdog checking travel progress");
@@ -2438,6 +2449,16 @@ void AiBotAI::UpdateTravelStuckWatchdog()
                 "[AIBOT-UNSTUCK] %s: travel-stuck %ums at (%.1f,%.1f,%.1f) -> snap %.1fyd to navmesh (%.1f,%.1f,%.1f), drop leg",
                 me->GetName(), stuckMs, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ(),
                 sqrtf(sdx * sdx + sdy * sdy), nx, ny, nz);
+            // [NORMAL-RULES] Walk back onto the mesh and keep the journey; too far to walk = drop the leg where we stand.
+            if (NormalRules())
+            {
+                if (TryRemeshStep("travel-stuck"))
+                    ClearStoredPath();
+                else
+                    SuiAbandonJourney();
+                m_travelRefX = me->GetPositionX(); m_travelRefY = me->GetPositionY(); m_travelRefMs = now;
+                return;
+            }
             me->NearTeleportTo(nx, ny, nz, me->GetOrientation());
             SuiAbandonJourney();
             m_travelRefX = nx; m_travelRefY = ny; m_travelRefMs = now;
@@ -2562,6 +2583,9 @@ void AiBotAI::UpdateAI(uint32 const diff)
     // and eats, drinks and buffs until it is raid-ready or interrupted.
     if (SuiRaidPrepare::Tick(this, diff)) return;
     ConsumePendingSuiRtsMove();
+
+    // Twenty seconds of standing still: the step clear of a close enemy and the stalemate's hop broke it three times out of three.
+    if (NormalRules() && NormalTamed(me)) return;
 
     // [ROTATION/SPEC] Combat sub-tick: external slates and validated built-in
     // spec policies evaluate at 4 Hz
@@ -2741,6 +2765,68 @@ void AiBotAI::UpdateAI(uint32 const diff)
         return;
     }
 
+    if (m_normal.hearth)
+    {
+        UpdateBridgeTick();
+        if (NormalHearthTick())
+            return;
+    }
+    if (NormalRules() && NormalBreath())
+    {
+        UpdateBridgeTick();
+        return;
+    }
+    if (NormalRules() && sWorld.IsShutdowning() && me->IsAlive() && !me->IsInCombat() && !me->IsInWater())
+    {
+        // The server has announced that it goes down: nobody begins anything new, they sit down and eat (FAULTS 65).
+        UpdateBridgeTick();
+        if (me->GetVictim()) me->AttackStop();
+        if (me->IsMoving()) StopMoving();
+        if (!m_normal.closing)
+        {
+            m_normal.closing = true;
+            CB_HIT(me->GetGUIDLow(), "cpp-normal: the server goes down, nothing new is begun");
+        }
+        NormalRest();
+        return;
+    }
+    m_normal.closing = false;
+    if (m_normal.castSpell || m_normal.castNear)
+        NormalCastTick();
+    if (m_normal.door.on) NormalDoorTick();
+    if (m_normal.giver.entry) NormalGiverTick();
+    if (m_normal.step.phase) NormalStepTick();
+    if (m_normal.draw.phase && NormalDrawTick())
+    {
+        UpdateBridgeTick();
+        return;
+    }
+    if (NormalHideTick())
+    {
+        NormalFightNote();
+        UpdateBridgeTick();
+        return;
+    }
+    if (NormalRetreat())
+    {
+        NormalFightNote();
+        UpdateBridgeTick();
+        return;
+    }
+    NormalWake();
+    if (m_normal.useItem)
+    {
+        UpdateBridgeTick();
+        if (NormalUseTick())
+            return;
+    }
+    if (m_normal.open.entry)
+    {
+        UpdateBridgeTick();
+        if (NormalOpenTick())
+            return;
+    }
+
     // [HEARTH] Authentic stranded-escape hearth in progress: keep STATE flowing to the brain,
     // own the tick while the Hearthstone cast runs, fire the port on completion, and fall through
     // to normal AI if the cast just aborted (interrupt / combat / death). See HandleHearthCast.
@@ -2895,11 +2981,15 @@ void AiBotAI::UpdateAI(uint32 const diff)
         ResetSpellData();
         PopulateSpellData();
         AddAllSpellReagents();
-        me->UpdateSkillsToMaxSkillsForLevel();
+        if (!NormalRules())
+            me->UpdateSkillsToMaxSkillsForLevel();
         me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SPAWNING);
         SummonPetIfNeeded();
-        me->SetHealthPercent(100.0f);
-        me->SetPowerPercent(me->GetPowerType(), 100.0f);
+        if (!NormalRules() || m_freshSpawn)
+        {
+            me->SetHealthPercent(100.0f);
+            me->SetPowerPercent(me->GetPowerType(), 100.0f);
+        }
 
         if (urand(0, 1))
         {
@@ -2985,6 +3075,23 @@ void AiBotAI::UpdateAI(uint32 const diff)
 
             m_currentTask.Clear();
 
+            // [NORMAL-RULES] The body stays where it fell; NormalDeathTick decides about friends, corpse run and healer.
+            if (NormalRules())
+            {
+                CB_HIT(me->GetGUIDLow(), "cpp-normal: death under normal rules");
+                m_normal.ClearDeath();
+                ClearStoredPath();
+                char normalDeath[360];
+                snprintf(normalDeath, sizeof(normalDeath), "x=%.1f|y=%.1f|z=%.1f|map=%u|attackers=%u|normal=1|ghost=%u|level=%u|began=%.0f|secs=%u|by=%s",
+                    deathX, deathY, deathZ, deathMap, m_normal.fightMost, me->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST) ? 1u : 0u,
+                    me->GetLevel(), m_normal.fightHealth, m_normal.fightMs ? WorldTimer::getMSTimeDiff(m_normal.fightMs, WorldTimer::getMSTime()) / 1000u : 0u,
+                    m_normal.fightWith.c_str());
+                BridgeSendEvent("DEATH", normalDeath);
+                NormalFightEnd(true);
+                m_normal.fightMs = 0;
+                return;
+            }
+
             // Clean up any existing corpse from a previous death
             if (Corpse* oldCorpse = me->GetCorpse())   // cb:fold decl-in-condition artifact, body probed
             {
@@ -3039,6 +3146,12 @@ void AiBotAI::UpdateAI(uint32 const diff)
             if (SuiAutopilot::IsLeader(me))
                 SuiAutopilot::NoteLeaderDeath(me);
 
+            return;
+        }
+
+        if (NormalRules())
+        {
+            NormalDeathTick();
             return;
         }
 
@@ -3185,6 +3298,8 @@ void AiBotAI::UpdateAI(uint32 const diff)
         {
             CB_HIT(me->GetGUIDLow(), "cpp-main: revived, resummon pet");
             m_wasDead = false;
+            m_normal.ClearDeath();
+            m_normal.lastRiseMs = WorldTimer::getMSTime();
             SummonPetIfNeeded();
             return;
         }
@@ -3298,6 +3413,7 @@ void AiBotAI::UpdateAI(uint32 const diff)
     }
 
     // [OVERPULL] Peak melee attackers this combat — stamped on the DEATH event above.
+    if (NormalRules() && me->IsAlive()) NormalFightNote();
     if (me->IsInCombat())
     {
         CB_HIT(me->GetGUIDLow(), "cpp-main: in combat, tracking attacker peak");
@@ -3372,13 +3488,23 @@ void AiBotAI::UpdateAI(uint32 const diff)
         {
             CB_HIT(me->GetGUIDLow(), "cpp-main: level-up reagents and skills refresh");
             AddAllSpellReagents();
-            me->UpdateSkillsToMaxSkillsForLevel();
+            if (!NormalRules())
+                me->UpdateSkillsToMaxSkillsForLevel();
             me->SaveToDB();
         }
     }
 
     // --- Auto-loot timer ---
-    if (m_lootTimer > 0)
+    if (NormalRules())
+    {
+        if (NormalRideLift() || NormalRideShip())
+            return;
+        NormalFootsteps();
+        NormalExplore();
+        if (NormalLoot())
+            return;
+    }
+    else if (m_lootTimer > 0)
     {
         CB_HIT(me->GetGUIDLow(), "cpp-main: loot timer ticking");
         m_lootTimer -= (int32)AIBOT_UPDATE_INTERVAL;
@@ -3522,7 +3648,17 @@ void AiBotAI::UpdateAI(uint32 const diff)
         float const hp = me->GetHealthPercent();
         float const mp = manaUser ? me->GetPowerPercent(POWER_MANA) : 100.0f;
 
-        if (hp < AIBOT_EAT_ENTER_HP || (manaUser && mp < AIBOT_EAT_ENTER_MANA))
+        // [NORMAL-RULES] A death costs a real run back, so the bite comes earlier: before a pull and on the road.
+        bool const normal = NormalRules();
+        if (normal && NormalHelpFriend())
+            return;
+        if (normal)
+            NormalResupply();
+        bool const pulls = m_currentTask.type == TASK_GRIND;
+        // Three of five lost fights on the road began at 54 to 64 % (Dec 28): nobody sets out half healed.
+        float const enterHp = normal ? (pulls ? 70.0f : me->GetGroup() ? 60.0f : 70.0f) : AIBOT_EAT_ENTER_HP;
+        float const enterMana = normal ? (pulls ? 50.0f : 35.0f) : AIBOT_EAT_ENTER_MANA;
+        if (hp < enterHp || (manaUser && mp < enterMana))
         {
             CB_HITV(me->GetGUIDLow(), "cpp-main: eat latch set, below floor", hp);
             m_eatRecoveryLatch = true;
@@ -3652,6 +3788,7 @@ void AiBotAI::UpdateAI(uint32 const diff)
                 {
                     CB_HIT(me->GetGUIDLow(), "cpp-main: queueing auto-loot");
                     m_lootTargetGuid = pKillCreature->GetObjectGuid();
+                    if (NormalRules()) m_normal.loot.emplace_back(m_lootTargetGuid, WorldTimer::getMSTime());
                     m_lootTimer = urand(1000, 2500);
                     sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
                         "[AIBOT-LOOT] %s: loot timer started (%dms) for %s (entry=%u)",
@@ -3819,6 +3956,8 @@ void AiBotAI::UpdateAI(uint32 const diff)
         if (m_currentTask.type == TASK_GRIND)
         {
             CB_HIT(me->GetGUIDLow(), "cpp-task: grind dispatch");
+            if (NormalRules() && NormalApproachTick())
+                return;
             // [PULLGATE] Fight-initiation floor (solo, 2026-07-05). Never START a fight
             // under-resourced: below the floor, latch recovery and stand down — and do NOT
             // patrol (DoGrindPatrol random-hops INTO the field, i.e. body-pulling at low
@@ -3888,6 +4027,8 @@ void AiBotAI::UpdateAI(uint32 const diff)
                         pGrindTarget->GetName(),
                         CountNearbyHostiles(pGrindTarget, AIBOT_PULL_DENSITY_RADIUS), AIBOT_OVERPULL_SOLO);
 
+                    if (NormalPreyTooStrong(true))
+                        return;
                     if (m_grindFreezeStreak >= AIBOT_GRIND_FREEZE_DWELL)
                     {
                         CB_HIT(me->GetGUIDLow(), "cpp-task: freeze escape, self-unstick pull");
@@ -3935,7 +4076,10 @@ void AiBotAI::UpdateAI(uint32 const diff)
             if (m_currentTask.creatureEntry != 0)
             {
                 CB_HIT(me->GetGUIDLow(), "cpp-task: objective grind, no valid target");
-                if (++m_grindFreezeStreak >= AIBOT_GRIND_FREEZE_DWELL)
+                ++m_grindFreezeStreak;
+                if (NormalPreyTooStrong(false))
+                    return;
+                if (m_grindFreezeStreak >= AIBOT_GRIND_FREEZE_DWELL)
                 {
                     CB_HIT(me->GetGUIDLow(), "cpp-task: no target dwell expired, GRIND_BLOCKED");
                     sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
@@ -4024,6 +4168,9 @@ void AiBotAI::UpdateAI(uint32 const diff)
                 }
             }
 
+            if (NormalRules() && NormalWatchRoad())
+                return;
+
             // Still actively walking — let the motion generator finish
             if (me->IsMoving())
             {
@@ -4039,7 +4186,8 @@ void AiBotAI::UpdateAI(uint32 const diff)
                 CB_HITV(me->GetGUIDLow(), "cpp-task: not arrived, resuming journey", dist);
                 // Haven't arrived — resume movement.
                 if (!m_pathWaypoints.empty() &&
-                    m_pathIndex < (uint32)m_pathWaypoints.size() - 1)
+                    m_pathIndex < (uint32)m_pathWaypoints.size() - 1 &&
+                    !(NormalRules() && me->GetDistance(m_pathWaypoints[m_pathIndex].x, m_pathWaypoints[m_pathIndex].y, m_pathWaypoints[m_pathIndex].z) > 6.f))
                 {
                     CB_HIT(me->GetGUIDLow(), "cpp-task: resuming chunked path");
                     // Resume the current leg's remaining chunks
@@ -4302,6 +4450,7 @@ void AiBotAI::UpdateAI(uint32 const diff)
                 {
                     CB_HIT(me->GetGUIDLow(), "cpp-main: queueing loot, combat path");
                     m_lootTargetGuid = pKillCreature2->GetObjectGuid();
+                    if (NormalRules()) m_normal.loot.emplace_back(m_lootTargetGuid, WorldTimer::getMSTime());
                     m_lootTimer = urand(1000, 2500);
                     sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
                         "[AIBOT-LOOT] %s: loot timer started (%dms) for entry=%u (in-combat path)",
@@ -4460,3 +4609,18 @@ void AiBotAI::UpdateAI(uint32 const diff)
         }
     }
 }
+
+void AiBotAI::AddHunterAmmo()
+{
+    if (!NormalRules()) { CombatBotBaseAI::AddHunterAmmo(); return; }
+    if (NormalLoadAmmo()) return;
+    // Nothing left to shoot: draw the blade.
+    uint32 const now = WorldTimer::getMSTime();
+    if (WorldTimer::getMSTimeDiff(m_normal.dryMs, now) < 3000u) return;
+    m_normal.dryMs = now;
+    if (Unit* victim = me->GetVictim())
+        if (!me->HasUnitState(UNIT_STATE_CAN_NOT_REACT_OR_LOST_CONTROL))
+            me->GetMotionMaster()->MoveChase(victim);
+}
+
+#include "SuiNormalRules.inl"
